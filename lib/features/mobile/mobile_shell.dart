@@ -13,6 +13,7 @@ import 'package:media_kit_video/media_kit_video.dart' as mkv;
 
 import '../../app/theme/suona_theme.dart';
 import '../../core/media/media_classifier.dart';
+import '../../core/models/app_settings.dart';
 import '../../core/models/media_item.dart';
 import '../../core/models/playback.dart';
 import '../../core/utils/formatters.dart';
@@ -26,6 +27,7 @@ import '../playlists/playlist_name_dialog.dart';
 import '../playlists/playlist_rules.dart';
 import '../video_player/subtitle_style.dart';
 import 'media_thumbnail.dart';
+import 'mobile_seek_bar.dart';
 import 'mobile_queue_page.dart';
 import 'mobile_settings_page.dart';
 
@@ -63,6 +65,8 @@ class _MobileShellState extends State<MobileShell> {
   bool _picking = false;
   bool _openingExternal = false;
   bool _playerOpen = false;
+  bool _showLocateFab = false;
+  bool _locating = false;
 
   /// MediaStore 媒体库（仅 Android）：
   /// - 目录视图只缓存每类的目录聚合（单列统计），点击目录再分页加载该目录条目；
@@ -176,16 +180,43 @@ class _MobileShellState extends State<MobileShell> {
 
   bool get _showLocateButton {
     if (_pb.state.current == null) return false;
-    if (_section <= 2) {
-      final type = _libraryType;
-      if (type == null || _hasPermission != true) return false;
-      final folder = _openFolder[type];
-      // 目录列表本身没有曲目行；进入目录或切到“全部”后才可定位到曲目。
-      if (folder == null && (_browseFolders[type] ?? true)) return false;
-      return true;
-    }
+    if (_section <= 2) return _hasPermission == true;
     if (_section == 3) return true;
     if (_section == 4) return _selectedPlaylistId != null;
+    return false;
+  }
+
+  /// 当前不在正在播放条目所属的目录 / 列表时，直接显示定位按钮；
+  /// 否则只在用户滚动列表后显示。
+  bool get _showLocateFabAlways {
+    final cur = _pb.state.current;
+    if (cur == null || !_showLocateButton) return false;
+    if (_section <= 2) {
+      final type = _libraryType;
+      if (type == null) return false;
+      if (cur.type != type) return true;
+      final folder = _openFolder[type];
+      if (folder == null) {
+        if (_browseFolders[type] ?? true) return true;
+        final items = _itemsByKey[_listKey(type, search: _activeSearch)];
+        return items == null || !items.any((e) => e.id == cur.id);
+      }
+      final rel = cur.relativePath?.trim();
+      if (rel != null && rel != folder) return true;
+      final items =
+          _itemsByKey[_listKey(type, folder: folder, search: _activeSearch)];
+      return items == null || !items.any((e) => e.id == cur.id);
+    }
+    if (_section == 3) {
+      return _searchQuery.trim().isNotEmpty ||
+          !_history.any((e) => e.item.id == cur.id);
+    }
+    if (_section == 4) {
+      final pl = _findPlaylist(_selectedPlaylistId);
+      if (pl == null) return false;
+      return _searchQuery.trim().isNotEmpty ||
+          !_playlistItems.any((e) => e.mediaKey == cur.id);
+    }
     return false;
   }
 
@@ -309,6 +340,7 @@ class _MobileShellState extends State<MobileShell> {
   void _resetSearchForNavigation() {
     _searchDebounce?.cancel();
     _searchPending = false;
+    _showLocateFab = false;
     if (!_searchOpen && _searchQuery.isEmpty) return;
     _searchQuery = '';
     _searchOpen = false;
@@ -333,25 +365,94 @@ class _MobileShellState extends State<MobileShell> {
 
   /// 列表快速定位到正在播放的曲目（必要时继续分页加载直到找到）。
   Future<void> _locateCurrent() async {
+    _locating = true;
+    try {
+      await _locateCurrentImpl();
+    } finally {
+      _locating = false;
+    }
+  }
+
+  Future<void> _locateCurrentImpl() async {
     final cur = _pb.state.current;
     if (cur == null) return;
-    if (_section <= 2) {
-      final type = _libraryType;
-      if (type == null) return;
-      if (cur.type != type) {
-        _toast('正在播放的不是${_typeLabel(type)}');
+    // 历史 / 播放列表里如果存在正在播放的条目，优先在当前列表中定位；
+    // 找不到时再跳到媒体库中该条目所属的目录。
+    if (_section == 3) {
+      if (_searchQuery.trim().isNotEmpty) {
+        _resetSearchForNavigation();
+        setState(() {});
+      }
+      final index = _history.indexWhere((e) => e.item.id == cur.id);
+      if (index >= 0) {
+        await _scrollToIndex('history|', index);
+        if (mounted) _toast('已定位到：${cur.title}');
         return;
       }
-      final folder = _openFolder[type];
-      if (folder == null && (_browseFolders[type] ?? true)) {
-        _toast('当前在目录视图，切换到“全部”或进入目录后可定位');
-        return;
+    }
+    if (_section == 4) {
+      final pl = _findPlaylist(_selectedPlaylistId);
+      if (pl != null) {
+        if (_searchQuery.trim().isNotEmpty) {
+          _resetSearchForNavigation();
+          setState(() {});
+        }
+        final index = _playlistItems.indexWhere((e) => e.mediaKey == cur.id);
+        if (index >= 0) {
+          await _scrollToIndex('playlist|${pl.id}|', index);
+          if (mounted) _toast('已定位到：${cur.title}');
+          return;
+        }
       }
-      final search = _activeSearch;
-      final key = _listKey(type, folder: folder, search: search);
-      if (!_itemsByKey.containsKey(key)) {
-        await _loadFirstPage(type, folder: folder, search: search);
+    }
+    final type = cur.type;
+    final targetSection = switch (type) {
+      MediaType.video => 0,
+      MediaType.audio => 1,
+      MediaType.image => 2,
+    };
+    var switched = false;
+    if (_section != targetSection) {
+      _resetSearchForNavigation();
+      setState(() {
+        _section = targetSection;
+        _showLocateFab = false;
+      });
+      switched = true;
+    }
+    if (_hasPermission != true) {
+      _toast('请先允许访问媒体库后再定位');
+      return;
+    }
+
+    // 解析当前条目所属目录：优先用 MediaStore 的 RELATIVE_PATH，其次实时查询。
+    String? folder = cur.relativePath;
+    if (folder == null && cur.uri.startsWith('content://')) {
+      folder = await AndroidBridge.getMediaFolder(uri: cur.uri);
+    }
+    folder = folder?.trim();
+    if (folder == null) {
+      if (_folders[type] == null) await _loadFolders(type);
+      final matches = (_folders[type] ?? const <MediaFolder>[])
+          .where((f) => f.name == cur.bucketName)
+          .toList(growable: false);
+      if (matches.length == 1) folder = matches.first.path;
+    }
+
+    if (folder != null) {
+      final currentFolder = _openFolder[type];
+      final wasFoldersMode = _browseFolders[type] ?? true;
+      final needJump = currentFolder != folder || wasFoldersMode;
+      if (needJump) {
+        _resetSearchForNavigation();
+        setState(() {
+          _openFolder[type] = folder;
+          _browseFolders[type] = false;
+          _showLocateFab = false;
+        });
+        await _loadFirstPage(type, folder: folder);
       }
+      final key = _listKey(type, folder: folder);
       var items = _itemsByKey[key] ?? const <MediaItem>[];
       var index = items.indexWhere((e) => e.id == cur.id);
       var guard = 0;
@@ -360,40 +461,57 @@ class _MobileShellState extends State<MobileShell> {
           await Future<void>.delayed(const Duration(milliseconds: 60));
           continue;
         }
-        await _loadNextPage(type, folder: folder, search: search);
+        await _loadNextPage(type, folder: folder);
         items = _itemsByKey[key] ?? const <MediaItem>[];
         index = items.indexWhere((e) => e.id == cur.id);
       }
+      final label = _folderNameOf(folder);
       if (index < 0) {
-        _toast('正在播放的曲目不在当前列表中');
+        _toast('已跳转到目录「$label」，但未在列表中找到：${cur.title}');
         return;
       }
       await _scrollToIndex(key, index);
-      if (mounted) _toast('已定位到：${cur.title}');
+      if (mounted) {
+        _toast(
+          needJump || switched
+              ? '已跳转到目录「$label」并定位到：${cur.title}'
+              : '已在「$label」定位到：${cur.title}',
+        );
+      }
       return;
     }
-    if (_section == 3) {
-      final list = _filteredHistory();
-      final index = list.indexWhere((e) => e.item.id == cur.id);
-      if (index < 0) {
-        _toast('正在播放的曲目不在当前历史列表中');
-        return;
+
+    // 无法确定所属目录（例如旧数据或非 MediaStore 文件）：退回“全部”列表定位。
+    final needAll = _openFolder[type] != null || (_browseFolders[type] ?? true);
+    if (needAll) {
+      _resetSearchForNavigation();
+      setState(() {
+        _openFolder[type] = null;
+        _browseFolders[type] = false;
+        _showLocateFab = false;
+      });
+    }
+    final key = _listKey(type);
+    await _loadFirstPage(type);
+    var items = _itemsByKey[key] ?? const <MediaItem>[];
+    var index = items.indexWhere((e) => e.id == cur.id);
+    var guard = 0;
+    while (index < 0 && _hasMoreByKey[key] == true && guard++ < 200) {
+      if (_loadingKeys.contains(key)) {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        continue;
       }
-      await _scrollToIndex('history|${_activeSearch ?? ''}', index);
-      if (mounted) _toast('已定位到：${cur.title}');
+      await _loadNextPage(type);
+      items = _itemsByKey[key] ?? const <MediaItem>[];
+      index = items.indexWhere((e) => e.id == cur.id);
+    }
+    if (index < 0) {
+      _toast('未在媒体库中找到正在播放的条目：${cur.title}');
       return;
     }
-    if (_section == 4) {
-      final pl = _findPlaylist(_selectedPlaylistId);
-      if (pl == null) return;
-      final entries = _filteredPlaylistEntries();
-      final index = entries.indexWhere((x) => x.entry.mediaKey == cur.id);
-      if (index < 0) {
-        _toast('正在播放的曲目不在当前列表中');
-        return;
-      }
-      await _scrollToIndex('playlist|${pl.id}|${_activeSearch ?? ''}', index);
-      if (mounted) _toast('已定位到：${cur.title}');
+    await _scrollToIndex(key, index);
+    if (mounted) {
+      _toast('已切换到「全部${_typeLabel(type)}」并定位到：${cur.title}');
     }
   }
 
@@ -618,7 +736,10 @@ class _MobileShellState extends State<MobileShell> {
 
   void _selectSection(int index) {
     _resetSearchForNavigation();
-    setState(() => _section = index);
+    setState(() {
+      _section = index;
+      _showLocateFab = false;
+    });
     final type = _libraryType;
     if (type != null) _ensureLibraryLoaded(type);
   }
@@ -769,6 +890,8 @@ class _MobileShellState extends State<MobileShell> {
           ),
           slideshowIntervalSeconds: listSettings.slideshowIntervalSeconds,
           slideshowTransition: listSettings.slideshowTransition,
+          autoHideHudInSlideshow: true,
+          onSlideshowSettingsChanged: _updateSlideshowSettings,
         ),
       ),
     );
@@ -834,6 +957,8 @@ class _MobileShellState extends State<MobileShell> {
                     widget.settings.settings.list.slideshowIntervalSeconds,
                 slideshowTransition:
                     widget.settings.settings.list.slideshowTransition,
+                autoHideHudInSlideshow: true,
+                onSlideshowSettingsChanged: _updateSlideshowSettings,
               ),
             ),
           ),
@@ -1003,7 +1128,6 @@ class _MobileShellState extends State<MobileShell> {
     final queue = _pb.state.queue.entries;
     if (queue.isEmpty) return 0;
     final drafts = queue
-        .where((e) => e.item.type != MediaType.image)
         .map((e) => _playlistRepo.draftFromMediaItem(e.item))
         .toList(growable: false);
     final added = _playlistRepo.addItems(pl.id, drafts, prepend: true);
@@ -1063,17 +1187,72 @@ class _MobileShellState extends State<MobileShell> {
     }
   }
 
+  void _updateSlideshowSettings(int seconds, SlideshowTransition transition) {
+    widget.settings.update(
+      (s) => s.copyWith(
+        list: s.list.copyWith(
+          slideshowIntervalSeconds: seconds,
+          slideshowTransition: transition,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openPlaylistImages(
+    List<PlaylistEntry> entries,
+    PlaylistEntry tapped,
+  ) async {
+    final images = entries
+        .where(
+          (e) =>
+              e.type == MediaType.image &&
+              !_invalidPlaylistUris.contains(e.uri),
+        )
+        .map((e) => e.toMediaItem())
+        .toList(growable: false);
+    if (images.isEmpty) {
+      _toast('没有可查看的图片');
+      return;
+    }
+    var initialIndex = images.indexWhere((e) => e.id == tapped.mediaKey);
+    if (initialIndex < 0) initialIndex = 0;
+    final listSettings = widget.settings.settings.list;
+    await Navigator.of(context, rootNavigator: true).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ImageViewerPage(
+          items: images,
+          initialIndex: initialIndex,
+          imageResolver: (media) => AndroidBridge.resolveMediaUri(
+            uri: media.uri,
+            name: media.fileName,
+            sizeBytes: media.sizeBytes,
+          ),
+          slideshowIntervalSeconds: listSettings.slideshowIntervalSeconds,
+          slideshowTransition: listSettings.slideshowTransition,
+          autoHideHudInSlideshow: true,
+          onSlideshowSettingsChanged: _updateSlideshowSettings,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
   Future<void> _playPlaylist(
     PlaylistSummary pl, {
     int startIndex = 0,
     bool shuffle = false,
     List<PlaylistEntry>? entries,
   }) async {
-    final items = (entries ?? _playlistItems)
+    final sourceEntries = entries ?? _playlistItems;
+    final items = sourceEntries
         .map((e) => e.toMediaItem())
         .toList(growable: false);
     if (items.isEmpty) {
       _toast('列表是空的');
+      return;
+    }
+    if (sourceEntries.every((e) => e.type == MediaType.image)) {
+      await _openPlaylistImages(sourceEntries, sourceEntries.first);
       return;
     }
     await _pb.playQueue(
@@ -1195,6 +1374,8 @@ class _MobileShellState extends State<MobileShell> {
                   widget.settings.settings.list.slideshowIntervalSeconds,
               slideshowTransition:
                   widget.settings.settings.list.slideshowTransition,
+              autoHideHudInSlideshow: true,
+              onSlideshowSettingsChanged: _updateSlideshowSettings,
             ),
           ),
         );
@@ -1307,12 +1488,6 @@ class _MobileShellState extends State<MobileShell> {
                 icon: Icon(Icons.close_rounded, color: c.textSecondary),
               ),
             ] else ...[
-              if (_showLocateButton)
-                IconButton(
-                  tooltip: '定位正在播放',
-                  onPressed: _locateCurrent,
-                  icon: Icon(Icons.my_location_rounded, color: c.textSecondary),
-                ),
               IconButton(
                 tooltip: '当前播放队列',
                 onPressed: _openQueuePage,
@@ -1328,7 +1503,45 @@ class _MobileShellState extends State<MobileShell> {
         ),
         body: Column(
           children: [
-            Expanded(child: _buildBody(c)),
+            Expanded(
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (n) {
+                  if (_locating) return false;
+                  final show = _showLocateButton && n.metrics.pixels > 24;
+                  if (show != _showLocateFab && mounted) {
+                    setState(() => _showLocateFab = show);
+                  }
+                  return false;
+                },
+                child: Builder(
+                  builder: (context) {
+                    final showLocate =
+                        _showLocateButton &&
+                        (_showLocateFab || _showLocateFabAlways);
+                    return Stack(
+                      children: [
+                        Positioned.fill(child: _buildBody(c)),
+                        if (showLocate)
+                          Positioned(
+                            right: 16,
+                            bottom: 16,
+                            child: FloatingActionButton.small(
+                              tooltip: '定位正在播放',
+                              backgroundColor: c.accent,
+                              foregroundColor: c.onAccent,
+                              onPressed: () {
+                                setState(() => _showLocateFab = false);
+                                unawaited(_locateCurrent());
+                              },
+                              child: const Icon(Icons.my_location_rounded),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
             if (st.current != null) _buildMiniPlayer(c, st),
           ],
         ),
@@ -1914,7 +2127,9 @@ class _MobileShellState extends State<MobileShell> {
                           child: Icon(
                             e.type == MediaType.video
                                 ? Icons.movie_rounded
-                                : Icons.music_note_rounded,
+                                : (e.type == MediaType.image
+                                      ? Icons.photo_rounded
+                                      : Icons.music_note_rounded),
                             color: current ? c.accent : c.textSecondary,
                           ),
                         ),
@@ -1938,7 +2153,7 @@ class _MobileShellState extends State<MobileShell> {
                         subtitle: Text(
                           invalid
                               ? '本地缓存已失效（文件不存在）'
-                              : '${e.durationMs != null && e.durationMs! > 0 ? formatDuration(Duration(milliseconds: e.durationMs!)) : (e.type == MediaType.video ? '视频' : '音频')}'
+                              : '${e.durationMs != null && e.durationMs! > 0 ? formatDuration(Duration(milliseconds: e.durationMs!)) : (e.type == MediaType.video ? '视频' : (e.type == MediaType.image ? '图片' : '音频'))}'
                                     '${e.uri.startsWith('content://') ? ' · 媒体库' : ''}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -1961,11 +2176,23 @@ class _MobileShellState extends State<MobileShell> {
                         ),
                         onTap: invalid
                             ? null
-                            : () => _playPlaylist(
-                                pl,
-                                startIndex: index,
-                                entries: items,
-                              ),
+                            : () {
+                                if (e.type == MediaType.image) {
+                                  unawaited(
+                                    _openPlaylistImages(_playlistItems, e),
+                                  );
+                                  return;
+                                }
+                                final originalIndex = _playlistItems.indexWhere(
+                                  (x) => x.mediaKey == e.mediaKey,
+                                );
+                                _playPlaylist(
+                                  pl,
+                                  startIndex: originalIndex < 0
+                                      ? 0
+                                      : originalIndex,
+                                );
+                              },
                       ),
                     );
                   },
@@ -2705,12 +2932,9 @@ class _MobileShellState extends State<MobileShell> {
 
   Widget _buildMiniPlayer(SuonaColors c, PlaybackState st) {
     final item = st.current!;
-    final progress = st.duration > Duration.zero
-        ? (st.position.inMilliseconds / st.duration.inMilliseconds).clamp(
-            0.0,
-            1.0,
-          )
-        : 0.0;
+    final totalDuration = st.duration > Duration.zero
+        ? st.duration
+        : (item.duration ?? Duration.zero);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: _openPlayer,
@@ -2729,11 +2953,13 @@ class _MobileShellState extends State<MobileShell> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            LinearProgressIndicator(
-              value: progress,
-              minHeight: 2,
+            MobileSeekBar(
+              position: st.position,
+              duration: totalDuration,
               color: c.accent,
-              backgroundColor: c.surfaceVariant,
+              trackColor: c.surfaceVariant,
+              height: 20,
+              onSeek: (target) => unawaited(_pb.seek(target)),
             ),
             SafeArea(
               top: false,
@@ -2787,6 +3013,15 @@ class _MobileShellState extends State<MobileShell> {
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '上一首',
+                      onPressed: _pb.previous,
+                      iconSize: 26,
+                      icon: Icon(
+                        Icons.skip_previous_rounded,
+                        color: c.textSecondary,
                       ),
                     ),
                     IconButton(

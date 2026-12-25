@@ -13,10 +13,66 @@ import 'media_thumbnail.dart';
 
 /// 移动端“当前播放队列”页面：查看队列、点条目切换播放、拖动排序、移除、
 /// 切换播放模式、继续从媒体库添加歌曲/视频、清空队列。
-class MobileQueuePage extends StatelessWidget {
+class MobileQueuePage extends StatefulWidget {
   const MobileQueuePage({super.key, required this.playback});
 
   final PlaybackService playback;
+
+  @override
+  State<MobileQueuePage> createState() => _MobileQueuePageState();
+}
+
+class _MobileQueuePageState extends State<MobileQueuePage> {
+  final ScrollController _scroll = ScrollController();
+  bool _showLocate = false;
+  bool _locating = false;
+
+  PlaybackService get playback => widget.playback;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+  }
+
+  @override
+  void dispose() {
+    _scroll.removeListener(_onScroll);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (_locating) return;
+    final show =
+        _scroll.hasClients &&
+        _scroll.position.pixels > 24 &&
+        playback.state.current != null;
+    if (show != _showLocate && mounted) {
+      setState(() => _showLocate = show);
+    }
+  }
+
+  Future<void> _locateCurrent() async {
+    final idx = playback.state.queue.currentIndex;
+    if (idx < 0 || !_scroll.hasClients) return;
+    setState(() => _showLocate = false);
+    _locating = true;
+    final pos = _scroll.position;
+    final target = (idx * 72.0 - pos.viewportDimension / 2 + 36.0).clamp(
+      0.0,
+      pos.maxScrollExtent,
+    );
+    try {
+      await _scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+    } finally {
+      _locating = false;
+    }
+  }
 
   Future<void> _openAddSongs(BuildContext context) async {
     final added = await Navigator.of(context).push<int>(
@@ -165,143 +221,163 @@ class MobileQueuePage extends StatelessWidget {
                       ),
                     ),
                     Expanded(
-                      child: ReorderableListView.builder(
-                        buildDefaultDragHandles: false,
-                        padding: const EdgeInsets.only(bottom: 16),
-                        itemCount: entries.length,
-                        onReorder: (oldIndex, newIndex) {
-                          var target = newIndex;
-                          if (target > oldIndex) target -= 1;
-                          if (target == oldIndex) return;
-                          unawaited(playback.moveQueueItem(oldIndex, target));
-                        },
-                        itemBuilder: (context, index) {
-                          final entry = entries[index];
-                          final item = entry.item;
-                          final current = index == st.queue.currentIndex;
-                          final sub = current && st.duration > Duration.zero
-                              ? '${st.isPlaying ? '正在播放' : '已暂停'} · ${formatDuration(st.position)} / ${formatDuration(st.duration)}'
-                              : (item.durationMs != null && item.durationMs! > 0
-                                    ? formatDuration(
-                                        Duration(
-                                          milliseconds: item.durationMs!,
-                                        ),
-                                      )
-                                    : item.fileName);
-                          return Container(
-                            key: ValueKey<String>(
-                              'mq-$index-${item.id}-${item.uri.hashCode}',
-                            ),
-                            height: 72,
-                            decoration: BoxDecoration(
-                              color: current
-                                  ? c.accentContainer.withValues(alpha: 0.4)
-                                  : Colors.transparent,
-                              border: Border(
-                                bottom: BorderSide(color: c.border),
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                ReorderableDragStartListener(
-                                  index: index,
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 12,
-                                    ),
-                                    child: Icon(
-                                      Icons.drag_indicator_rounded,
-                                      size: 20,
-                                      color: c.textTertiary,
-                                    ),
+                      child: Stack(
+                        children: [
+                          ReorderableListView.builder(
+                            scrollController: _scroll,
+                            buildDefaultDragHandles: false,
+                            padding: const EdgeInsets.only(bottom: 16),
+                            itemCount: entries.length,
+                            onReorder: (oldIndex, newIndex) {
+                              var target = newIndex;
+                              if (target > oldIndex) target -= 1;
+                              if (target == oldIndex) return;
+                              unawaited(
+                                playback.moveQueueItem(oldIndex, target),
+                              );
+                            },
+                            itemBuilder: (context, index) {
+                              final entry = entries[index];
+                              final item = entry.item;
+                              final current = index == st.queue.currentIndex;
+                              final sub = current && st.duration > Duration.zero
+                                  ? '${st.isPlaying ? '正在播放' : '已暂停'} · ${formatDuration(st.position)} / ${formatDuration(st.duration)}'
+                                  : (item.durationMs != null &&
+                                            item.durationMs! > 0
+                                        ? formatDuration(
+                                            Duration(
+                                              milliseconds: item.durationMs!,
+                                            ),
+                                          )
+                                        : item.fileName);
+                              return Container(
+                                key: ValueKey<String>(
+                                  'mq-$index-${item.id}-${item.uri.hashCode}',
+                                ),
+                                height: 72,
+                                decoration: BoxDecoration(
+                                  color: current
+                                      ? c.accentContainer.withValues(alpha: 0.4)
+                                      : Colors.transparent,
+                                  border: Border(
+                                    bottom: BorderSide(color: c.border),
                                   ),
                                 ),
-                                if (item.type == MediaType.video &&
-                                    item.uri.startsWith('content://')) ...[
-                                  MediaThumb(
-                                    uri: item.uri,
-                                    width: 40,
-                                    height: 40,
-                                    fallbackIcon: Icons.movie_rounded,
-                                  ),
-                                  const SizedBox(width: 4),
-                                ],
-                                Expanded(
-                                  child: InkWell(
-                                    onTap: () =>
-                                        unawaited(playback.jumpTo(index)),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 8,
+                                child: Row(
+                                  children: [
+                                    ReorderableDragStartListener(
+                                      index: index,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 12,
+                                        ),
+                                        child: Icon(
+                                          Icons.drag_indicator_rounded,
+                                          size: 20,
+                                          color: c.textTertiary,
+                                        ),
                                       ),
-                                      child: Column(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
+                                    ),
+                                    if (item.type == MediaType.video &&
+                                        item.uri.startsWith('content://')) ...[
+                                      MediaThumb(
+                                        uri: item.uri,
+                                        width: 40,
+                                        height: 40,
+                                        fallbackIcon: Icons.movie_rounded,
+                                      ),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    Expanded(
+                                      child: InkWell(
+                                        onTap: () =>
+                                            unawaited(playback.jumpTo(index)),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 8,
+                                          ),
+                                          child: Column(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.center,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
                                             children: [
-                                              if (current) ...[
-                                                Icon(
-                                                  Icons.graphic_eq_rounded,
-                                                  size: 15,
-                                                  color: c.accent,
-                                                ),
-                                                const SizedBox(width: 5),
-                                              ],
-                                              Expanded(
-                                                child: Text(
-                                                  item.title,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    color: current
-                                                        ? c.accent
-                                                        : c.textPrimary,
-                                                    fontSize: 15,
-                                                    fontWeight: current
-                                                        ? FontWeight.w600
-                                                        : FontWeight.w400,
+                                              Row(
+                                                children: [
+                                                  if (current) ...[
+                                                    Icon(
+                                                      Icons.graphic_eq_rounded,
+                                                      size: 15,
+                                                      color: c.accent,
+                                                    ),
+                                                    const SizedBox(width: 5),
+                                                  ],
+                                                  Expanded(
+                                                    child: Text(
+                                                      item.title,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        color: current
+                                                            ? c.accent
+                                                            : c.textPrimary,
+                                                        fontSize: 15,
+                                                        fontWeight: current
+                                                            ? FontWeight.w600
+                                                            : FontWeight.w400,
+                                                      ),
+                                                    ),
                                                   ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                sub,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: current
+                                                      ? c.accent
+                                                      : c.textTertiary,
+                                                  fontSize: 12,
                                                 ),
                                               ),
                                             ],
                                           ),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            sub,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: current
-                                                  ? c.accent
-                                                  : c.textTertiary,
-                                              fontSize: 12,
-                                            ),
-                                          ),
-                                        ],
+                                        ),
                                       ),
                                     ),
-                                  ),
+                                    IconButton(
+                                      tooltip: '从队列移除',
+                                      onPressed: () => unawaited(
+                                        playback.removeQueueItem(index),
+                                      ),
+                                      icon: Icon(
+                                        Icons.close_rounded,
+                                        size: 20,
+                                        color: c.textTertiary,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                IconButton(
-                                  tooltip: '从队列移除',
-                                  onPressed: () => unawaited(
-                                    playback.removeQueueItem(index),
-                                  ),
-                                  icon: Icon(
-                                    Icons.close_rounded,
-                                    size: 20,
-                                    color: c.textTertiary,
-                                  ),
-                                ),
-                              ],
+                              );
+                            },
+                          ),
+                          if (_showLocate && st.current != null)
+                            Positioned(
+                              right: 16,
+                              bottom: 16,
+                              child: FloatingActionButton.small(
+                                tooltip: '定位正在播放',
+                                backgroundColor: c.accent,
+                                foregroundColor: c.onAccent,
+                                onPressed: () => unawaited(_locateCurrent()),
+                                child: const Icon(Icons.my_location_rounded),
+                              ),
                             ),
-                          );
-                        },
+                        ],
                       ),
                     ),
                   ],

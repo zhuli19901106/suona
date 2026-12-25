@@ -134,6 +134,17 @@ class MainActivity : AudioServiceActivity() {
                         }
                     }
                 }
+                "getMediaFolder" -> {
+                    val uriText = call.argument<String>("uri")
+                    if (uriText == null) {
+                        result.success(null)
+                    } else {
+                        io.execute {
+                            val folder = queryFolderOf(Uri.parse(uriText))
+                            runOnUiThread { result.success(folder) }
+                        }
+                    }
+                }
                 "resolveMediaUri" -> {
                     val uriText = call.argument<String>("uri")
                     val name = call.argument<String>("name")
@@ -235,6 +246,23 @@ class MainActivity : AudioServiceActivity() {
                 FileOutputStream(out).use { output -> input.copyTo(output, 64 * 1024) }
             } ?: return null
             out.absolutePath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryFolderOf(uri: Uri): String? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        return try {
+            contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+            }
         } catch (_: Exception) {
             null
         }
