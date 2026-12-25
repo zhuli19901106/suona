@@ -217,6 +217,72 @@ void main() {
       },
     );
 
+    test('restartCurrent clears resume point and plays from zero', () async {
+      final a = media('a.mp3');
+      await progress.saveProgress(
+        item: a,
+        position: const Duration(minutes: 2),
+        duration: const Duration(minutes: 10),
+      );
+      await service.playQueue([a]);
+      await settle();
+      expect(service.state.resumedFrom, const Duration(minutes: 2));
+
+      await service.restartCurrent();
+      await settle();
+
+      expect(backend.seeks.last, Duration.zero);
+      expect(service.state.position, Duration.zero);
+      expect(service.state.resumeAvailable, isFalse);
+      expect(service.state.resumedFrom, isNull);
+      expect(service.state.isPlaying, isTrue);
+      final saved = await progress.progressFor(a);
+      expect(saved?.position ?? Duration.zero, Duration.zero);
+    });
+
+    test('restartCurrent opens restored paused media from zero instead of resuming', () async {
+      final video = MediaItem.fromSource(
+        'D:/media/clip.mp4',
+        type: MediaType.video,
+      );
+      await queueStore.save(
+        QueueState(
+          entries: <QueueEntry>[QueueEntry(item: video)],
+          currentIndex: 0,
+          mode: PlayMode.sequentialLoop,
+        ),
+      );
+      await progress.saveProgress(
+        item: video,
+        position: const Duration(seconds: 42),
+        duration: const Duration(minutes: 2),
+      );
+      final backend2 = FakeBackend()..hasVideo = true;
+      backend2.durations[video.uri] = const Duration(minutes: 2);
+      final svc = PlaybackService(
+        backend: backend2,
+        progressStore: progress,
+        queueStore: queueStore,
+      );
+      await svc.init();
+      expect(svc.state.status, PlaybackStatus.paused);
+      expect(svc.state.resumedFrom, const Duration(seconds: 42));
+
+      await svc.restartCurrent();
+      await settle();
+
+      expect(backend2.opened, [video.uri]);
+      expect(backend2.playing, isTrue);
+      expect(backend2.seeks, contains(Duration.zero));
+      expect(svc.state.position, Duration.zero);
+      expect(svc.state.resumeAvailable, isFalse);
+      expect(svc.state.resumedFrom, isNull);
+      expect(svc.state.isPlaying, isTrue);
+      final saved = await progress.progressFor(video);
+      expect(saved?.position ?? Duration.zero, Duration.zero);
+      svc.dispose();
+    });
+
     test('completed progress is not resumed', () async {
       final a = media('a.mp3');
       await progress.saveProgress(

@@ -32,6 +32,7 @@ import '../../features/playlists/playlist_name_dialog.dart';
 import '../settings/desktop_settings_dialog.dart';
 import 'auto_scroll_text.dart';
 import 'instant_select_double_tap.dart';
+import 'resume_toast.dart';
 import '../../features/video_player/subtitle_style.dart';
 import '../../features/playlists/playlist_rules.dart';
 import '../../playback/playback_service.dart';
@@ -103,11 +104,12 @@ class _DesktopShellState extends State<DesktopShell>
   Timer? _toastTimer;
   int? _dragMs;
   bool _busy = false;
-  String? _dismissedResumeId;
   String? _osdText;
   IconData? _osdIcon;
   Timer? _osdTimer;
   final Set<int> _queueSelectedIndices = <int>{};
+  final Set<PhysicalKeyboardKey> _heldKeys = <PhysicalKeyboardKey>{};
+
   int? _queueSelectionAnchor;
   final Set<int> _playlistSelectedIndices = <int>{};
   int? _playlistSelectionAnchor;
@@ -1718,11 +1720,19 @@ class _DesktopShellState extends State<DesktopShell>
   }
 
   bool _onKeyEvent(KeyEvent event) {
-    if (event is! KeyDownEvent || !mounted) return false;
+    if (event is KeyUpEvent) {
+      _heldKeys.remove(event.physicalKey);
+      return false;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+    if (!mounted) return false;
+    final isRepeat =
+        event is KeyRepeatEvent || !_heldKeys.add(event.physicalKey);
     final kb = HardwareKeyboard.instance;
     final key = event.logicalKey;
     // 标准关闭快捷键 Alt+F4：即使焦点在弹窗/查看器里也交给统一关闭流程。
-    if (key == LogicalKeyboardKey.f4 &&
+    if (!isRepeat &&
+        key == LogicalKeyboardKey.f4 &&
         kb.isAltPressed &&
         !kb.isControlPressed &&
         !kb.isShiftPressed &&
@@ -1736,8 +1746,13 @@ class _DesktopShellState extends State<DesktopShell>
     if (route != null && !route.isCurrent) return false;
     // 文本框输入期间暂停快捷键，避免把数字/字母当成播放控制。
     if (_isEditingText()) return false;
+    // 列表键盘导航（搜索匹配条目）期间方向键交给列表本身。
+    if (_queueListFocus.hasPrimaryFocus || _playlistListFocus.hasPrimaryFocus) {
+      return false;
+    }
     // 标准按键：Alt+Enter 全屏切换。
-    if (key == LogicalKeyboardKey.enter &&
+    if (!isRepeat &&
+        key == LogicalKeyboardKey.enter &&
         kb.isAltPressed &&
         !kb.isControlPressed &&
         !kb.isShiftPressed &&
@@ -1746,7 +1761,8 @@ class _DesktopShellState extends State<DesktopShell>
       return true;
     }
     // Ctrl+A：全选当前右侧列表（搜索状态下为全部匹配项）。
-    if (kb.isControlPressed &&
+    if (!isRepeat &&
+        kb.isControlPressed &&
         !kb.isShiftPressed &&
         !kb.isAltPressed &&
         !kb.isMetaPressed &&
@@ -1758,7 +1774,7 @@ class _DesktopShellState extends State<DesktopShell>
         !kb.isShiftPressed &&
         !kb.isAltPressed &&
         !kb.isMetaPressed;
-    if (noModifiers) {
+    if (noModifiers && !isRepeat) {
       // 全屏下按 Esc 退出全屏。
       if (key == LogicalKeyboardKey.escape && _isFullscreen) {
         unawaited(_toggleFullscreen());
@@ -1791,6 +1807,7 @@ class _DesktopShellState extends State<DesktopShell>
     if (action == null) return false;
     // 该和弦由系统级全局热键处理（避免应用在前台时触发两次）。
     if (_globalChords.contains(chord)) return false;
+    if (isRepeat && !action.repeatsWhileHeld) return true;
     unawaited(_executeHotkey(action));
     return true;
   }
@@ -2600,9 +2617,11 @@ class _DesktopShellState extends State<DesktopShell>
     final w = _pb.videoWidth;
     final h = _pb.videoHeight;
     final showResume =
+        widget.settings.settings.playback.resumeToast &&
         state.resumeAvailable &&
         state.resumedFrom != null &&
-        _dismissedResumeId != current?.id;
+        state.resumedFrom! > Duration.zero &&
+        current != null;
     return Container(
       color: Colors.black,
       child: Stack(
@@ -2722,39 +2741,12 @@ class _DesktopShellState extends State<DesktopShell>
               right: 0,
               bottom: 16,
               child: Center(
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.68),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.12),
-                    ),
+                child: ResumeToast(
+                  key: ValueKey<String>(
+                    'resume-toast-${current.id}-${state.resumedFrom!.inMilliseconds}',
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '已从 ${formatDuration(state.resumedFrom)} 继续播放',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () async {
-                          setState(() => _dismissedResumeId = current?.id);
-                          _dismissedResumeId = current?.id;
-                          await _pb.seek(Duration.zero);
-                          if (!_pb.state.isPlaying) await _pb.play();
-                        },
-                        child: const Text(
-                          '从头播放',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
+                  resumedFrom: state.resumedFrom!,
+                  onRestart: _pb.restartCurrent,
                 ),
               ),
             ),

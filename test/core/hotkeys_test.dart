@@ -312,5 +312,27 @@ void main() {
         );
       },
     );
+
+    test('only arrow seek/volume actions repeat while held', () {
+      for (final action in <HotkeyAction>[
+        HotkeyAction.seekBack5,
+        HotkeyAction.seekForward5,
+        HotkeyAction.seekBack30,
+        HotkeyAction.seekForward30,
+        HotkeyAction.volumeUp,
+        HotkeyAction.volumeDown,
+      ]) {
+        expect(action.repeatsWhileHeld, isTrue, reason: action.name);
+      }
+      for (final action in <HotkeyAction>[
+        HotkeyAction.playPause,
+        HotkeyAction.next,
+        HotkeyAction.toggleFullscreen,
+        HotkeyAction.zoomIn,
+        HotkeyAction.editImage,
+      ]) {
+        expect(action.repeatsWhileHeld, isFalse, reason: action.name);
+      }
+    });
   });
 }

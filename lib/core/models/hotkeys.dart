@@ -70,6 +70,19 @@ String? normalizeHotkeyKey(String raw) {
   return null;
 }
 
+extension HotkeyActionRepeat on HotkeyAction {
+  /// 按住不放时允许连续触发的动作（方向键微调进度 / 音量）。
+  bool get repeatsWhileHeld => switch (this) {
+    HotkeyAction.seekBack5 ||
+    HotkeyAction.seekForward5 ||
+    HotkeyAction.seekBack30 ||
+    HotkeyAction.seekForward30 ||
+    HotkeyAction.volumeUp ||
+    HotkeyAction.volumeDown => true,
+    _ => false,
+  };
+}
+
 class HotkeyChord {
   const HotkeyChord(
     this.key, {

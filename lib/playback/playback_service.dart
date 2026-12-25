@@ -672,6 +672,36 @@ class PlaybackService extends ChangeNotifier {
     await _openCurrent(autoPlay: true, auto: true);
   }
 
+  /// 从头播放当前媒体：清空续播点，并从 0 开始播放。
+  Future<void> restartCurrent() async {
+    final item = _queue.state.current;
+    if (item == null || item.type == MediaType.image) return;
+    try {
+      await progress.clearResumePoint(item);
+    } catch (_) {
+      // ignore
+    }
+    if (!_backendHasItem) {
+      await _openCurrent(
+        autoPlay: true,
+        auto: true,
+        resumeOverride: Duration.zero,
+      );
+      return;
+    }
+    final wasPlaying = _state.isPlaying;
+    await _backend.seek(Duration.zero);
+    _setState(
+      _state.copyWith(
+        position: Duration.zero,
+        status: wasPlaying ? _state.status : PlaybackStatus.paused,
+        resumeAvailable: false,
+        resumedFrom: null,
+      ),
+    );
+    if (!wasPlaying) await play();
+  }
+
   Future<void> play() async {
     final item = _queue.state.current;
     if (item == null || item.type == MediaType.image) return;
