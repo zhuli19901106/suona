@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Release 构建会开启 R8 + 资源压缩（shrinkResources）。
+  audio_service 在运行时通过 getIdentifier("audio_service_stop", "drawable", ...) 按名称查找
+  媒体控制图标，Suona 的通知小图标也按名称查找（androidNotificationIcon）；资源压缩会把它们
+  当作“未引用”删除，导致 release 版 CustomAction 构造抛 IllegalArgumentException、媒体会话状态
+  无法上报。这里显式保留。
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/audio_service_*,@drawable/ic_stat_suona" />

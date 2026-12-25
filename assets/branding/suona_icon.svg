@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Suona app icon">
+  <defs>
+    <linearGradient id="suona-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#27CE81"/>
+      <stop offset="0.55" stop-color="#12A968"/>
+      <stop offset="1" stop-color="#0A8558"/>
+    </linearGradient>
+    <radialGradient id="suona-glow" cx="0.24" cy="0.18" r="0.85">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="suona-shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#05462F" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+
+  <!-- rounded square background -->
+  <rect x="32" y="32" width="960" height="960" rx="232" fill="url(#suona-bg)"/>
+  <rect x="32" y="32" width="960" height="960" rx="232" fill="url(#suona-glow)"/>
+
+  <!-- suona horn: held diagonally, reed lower-left, bell raised and facing up-right -->
+  <g transform="translate(-10 10)">
+    <g filter="url(#suona-shadow)" transform="translate(512 512) rotate(-144) scale(0.92) translate(-512 -512)">
+      <!-- reed -->
+      <path d="M512 148 L532 252 L492 252 Z" fill="#FFD36E"/>
+      <!-- reed collar -->
+      <rect x="484" y="246" width="56" height="28" rx="14" fill="#F7FBF8"/>
+
+      <!-- tube -->
+      <path d="M488 272 L536 272 L549 588 L475 588 Z" fill="#F7FBF8"/>
+
+      <!-- finger holes -->
+      <g fill="#0E945F">
+        <circle cx="512" cy="326" r="10.5"/>
+        <circle cx="512" cy="368" r="10.5"/>
+        <circle cx="512" cy="410" r="10.5"/>
+        <circle cx="512" cy="452" r="10.5"/>
+        <circle cx="512" cy="494" r="10.5"/>
+        <circle cx="512" cy="536" r="10.5"/>
+      </g>
+
+      <!-- brass ring where the bell meets the tube -->
+      <rect x="468" y="570" width="88" height="22" rx="11" fill="#FFD36E"/>
+
+      <!-- bell -->
+      <path d="M476 590 C 468 650 430 706 372 776 C 364 790 378 800 400 800 L 624 800 C 646 800 660 790 652 776 C 594 706 556 650 548 590 Z" fill="#F7FBF8"/>
+      <!-- bell rim and opening -->
+      <ellipse cx="512" cy="790" rx="146" ry="34" fill="#F7FBF8"/>
+      <ellipse cx="512" cy="792" rx="104" ry="19" fill="#0A8157"/>
+    </g>
+
+    <!-- sound waves rising from the raised bell -->
+    <g fill="none" stroke="#FFFFFF" stroke-linecap="round">
+      <path d="M791 253 A152 152 0 0 0 678 165" stroke-width="22" stroke-opacity="0.55"/>
+      <path d="M839 232 A205 205 0 0 0 688 113" stroke-width="22" stroke-opacity="0.32"/>
+    </g>
+  </g>
+</svg>
