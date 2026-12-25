@@ -28,7 +28,7 @@ void main() {
           r'D:\Videos\clip.mkv'
           '\r\n';
       final result = M3uParser.parse(text, baseDir: r'D:\lists');
-      expect(result.entries.length, 4);
+      expect(result.entries.length, 5);
       expect(result.entries[0].title, 'My Song');
       expect(result.entries[0].type, MediaType.audio);
       expect(result.entries[0].durationMs, 123000);
@@ -36,19 +36,23 @@ void main() {
       expect(result.entries[1].title, 'b c');
       expect(result.entries[1].uri, 'file:///D:/lists/sub/b%20c.flac');
       expect(result.entries[1].durationMs, 45500);
+      expect(result.entries[2].title, 'Cover');
+      expect(result.entries[2].type, MediaType.image);
+      expect(result.entries[2].uri, 'file:///D:/pics/cover.jpg');
       // 相对路径在提供 baseDir 时相对 baseDir 解析。
-      expect(result.entries[2].title, 'No base');
-      expect(result.entries[2].type, MediaType.audio);
-      expect(result.entries[2].uri, 'file:///D:/lists/relative/no-base.mp3');
-      expect(result.entries[2].durationMs, 60000);
+      expect(result.entries[3].title, 'No base');
+      expect(result.entries[3].type, MediaType.audio);
+      expect(result.entries[3].uri, 'file:///D:/lists/relative/no-base.mp3');
+      expect(result.entries[3].durationMs, 60000);
       // 没有 EXTINF 的裸路径（绝对路径）也可以成为条目，标题回退到文件名。
-      expect(result.entries[3].title, 'clip');
-      expect(result.entries[3].type, MediaType.video);
+      expect(result.entries[4].title, 'clip');
+      expect(result.entries[4].type, MediaType.video);
       expect(result.entries.map((e) => e.type).toSet(), {
         MediaType.audio,
         MediaType.video,
+        MediaType.image,
       });
-      expect(result.skippedUnsupported, 1); // cover.jpg 不是音视频
+      expect(result.skippedUnsupported, 0);
       expect(result.skippedRemote, 2); // https 与 ftp
       expect(result.skippedInvalid, 0);
     });

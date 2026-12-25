@@ -429,6 +429,36 @@ class PlaybackService extends ChangeNotifier {
       );
       return;
     }
+    if (item.type == MediaType.image) {
+      final playable = _findPlayableNearCurrent();
+      if (playable != null) {
+        _queue.restore(_queue.state.copyWith(currentIndex: playable));
+        await _persistQueue();
+        return _openCurrent(
+          autoPlay: autoPlay,
+          resumeOverride: resumeOverride,
+          auto: auto,
+          markPlayed: markPlayed,
+        );
+      }
+      _backendHasItem = false;
+      _setState(
+        _state.copyWith(
+          queue: _queue.state,
+          status: PlaybackStatus.idle,
+          position: Duration.zero,
+          duration: Duration.zero,
+          buffered: Duration.zero,
+          hasVideo: false,
+          tracks: const <TrackInfo>[],
+          selectedTracks: SelectedTracks.auto,
+          errorMessage: null,
+          resumeAvailable: false,
+          resumedFrom: null,
+        ),
+      );
+      return;
+    }
     bool resetRate = !rememberSpeed || _lastRateType != item.type;
     if (resetRate) {
       _state = _state.copyWith(rate: 1.0);
@@ -633,7 +663,7 @@ class PlaybackService extends ChangeNotifier {
     final n = _queue.state.entries.length;
     if (_consecutiveFailures >= n) return;
     final current = _queue.state.currentIndex;
-    final next = _queue.nextIndex(auto: true);
+    final next = _nextPlayableIndex(auto: true);
     if (next == null || next == current) return;
     _queue.restore(_queue.state.copyWith(currentIndex: next));
     await _persistQueue();
@@ -644,7 +674,7 @@ class PlaybackService extends ChangeNotifier {
 
   Future<void> play() async {
     final item = _queue.state.current;
-    if (item == null) return;
+    if (item == null || item.type == MediaType.image) return;
     if (!_backendHasItem) {
       await _openCurrent(autoPlay: true, auto: true);
       return;
@@ -734,7 +764,7 @@ class PlaybackService extends ChangeNotifier {
     if (_queue.state.isEmpty) return;
     await _saveCurrentProgress();
     final cur = _queue.state.currentIndex;
-    final n = _queue.nextIndex(auto: false);
+    final n = _nextPlayableIndex(auto: false);
     if (n == null) return;
     if (n == cur) {
       await seek(Duration.zero);
@@ -755,7 +785,7 @@ class PlaybackService extends ChangeNotifier {
     }
     await _saveCurrentProgress();
     final cur = _queue.state.currentIndex;
-    final prev = _queue.previousIndex();
+    final prev = _previousPlayableIndex();
     if (prev == null) return;
     if (prev == cur) {
       await seek(Duration.zero);
@@ -765,6 +795,77 @@ class PlaybackService extends ChangeNotifier {
     _queue.restore(_queue.state.copyWith(currentIndex: prev));
     await _persistQueue();
     await _openCurrent(autoPlay: true, auto: false);
+  }
+
+  bool _isPlayable(MediaItem? item) =>
+      item != null && item.type != MediaType.image;
+
+  /// 播放队列允许混入图片等非播放项：初始定位时找最近的音视频项。
+  int? _findPlayableNearCurrent() {
+    final entries = _queue.state.entries;
+    final cur = _queue.state.currentIndex;
+    for (var i = cur + 1; i < entries.length; i++) {
+      if (_isPlayable(entries[i].item)) return i;
+    }
+    for (var i = cur - 1; i >= 0; i--) {
+      if (_isPlayable(entries[i].item)) return i;
+    }
+    return null;
+  }
+
+  /// 按当前播放模式找下一首可播放项（跳过图片），不改变当前索引。
+  int? _nextPlayableIndex({required bool auto}) {
+    final entries = _queue.state.entries;
+    final n = entries.length;
+    final cur = _queue.state.currentIndex;
+    if (n == 0 || cur < 0 || cur >= n) return null;
+    final original = _queue.state;
+    var candidate = cur;
+    for (var step = 0; step <= n; step++) {
+      final next = _queue.nextIndex(auto: auto);
+      if (next == null) {
+        _queue.restore(original);
+        return null;
+      }
+      if (next == candidate) {
+        final ok = _isPlayable(entries[next].item);
+        if (!ok) _queue.restore(original);
+        return ok ? next : null;
+      }
+      if (_isPlayable(entries[next].item)) return next;
+      // 跳过图片：把游标临时推进到该条目，让 shuffle / 循环模式继续向后找。
+      _queue.restore(_queue.state.copyWith(currentIndex: next));
+      candidate = next;
+    }
+    _queue.restore(original);
+    return null;
+  }
+
+  /// 按当前播放模式找上一首可播放项（跳过图片）。
+  int? _previousPlayableIndex() {
+    final entries = _queue.state.entries;
+    final n = entries.length;
+    final cur = _queue.state.currentIndex;
+    if (n == 0 || cur < 0 || cur >= n) return null;
+    final original = _queue.state;
+    var candidate = cur;
+    for (var step = 0; step <= n; step++) {
+      final prev = _queue.previousIndex();
+      if (prev == null) {
+        _queue.restore(original);
+        return null;
+      }
+      if (prev == candidate) {
+        final ok = _isPlayable(entries[prev].item);
+        if (!ok) _queue.restore(original);
+        return ok ? prev : null;
+      }
+      if (_isPlayable(entries[prev].item)) return prev;
+      _queue.restore(_queue.state.copyWith(currentIndex: prev));
+      candidate = prev;
+    }
+    _queue.restore(original);
+    return null;
   }
 
   // ───────────────────────── 音量 / 倍速 / 模式 ─────────────────────────
@@ -801,17 +902,28 @@ class PlaybackService extends ChangeNotifier {
     _queue.append(
       items.map((e) => QueueEntry(item: e)).toList(growable: false),
     );
+    if (wasEmpty) {
+      final firstPlayable = _queue.state.entries.indexWhere(
+        (e) => _isPlayable(e.item),
+      );
+      if (firstPlayable > 0) {
+        _queue.restore(_queue.state.copyWith(currentIndex: firstPlayable));
+      }
+    }
     await _persistQueue();
     if (wasEmpty) {
       final item = _queue.state.current;
+      final playable = _isPlayable(item);
       _lastRateType = null;
       _setState(
         _state.copyWith(
           queue: _queue.state,
-          status: PlaybackStatus.paused,
+          status: playable ? PlaybackStatus.paused : PlaybackStatus.idle,
           position: Duration.zero,
-          duration: item?.duration ?? Duration.zero,
-          hasVideo: item?.type == MediaType.video,
+          duration: playable
+              ? (item?.duration ?? Duration.zero)
+              : Duration.zero,
+          hasVideo: playable && item?.type == MediaType.video,
         ),
       );
     } else {
@@ -853,6 +965,53 @@ class PlaybackService extends ChangeNotifier {
     }
     await _persistQueue();
     if (wasCurrent) {
+      await _openCurrent(autoPlay: wasPlaying, auto: true);
+    } else {
+      _setState(_state.copyWith(queue: _queue.state));
+    }
+  }
+
+  Future<void> removeQueueItems(Iterable<int> indices) async {
+    final targets = indices.toSet().toList()..sort((a, b) => b.compareTo(a));
+    if (targets.isEmpty) return;
+    final wasPlaying = _state.isPlaying;
+    final current = _queue.state.currentIndex;
+    final removingCurrent = targets.contains(current);
+    var removedAny = false;
+    for (final index in targets) {
+      if (index < 0 || index >= _queue.state.entries.length) continue;
+      if (_queue.removeAt(index)) removedAny = true;
+    }
+    if (!removedAny) return;
+    if (_queue.state.isEmpty) {
+      _generation++;
+      _stopProgressTimer();
+      if (_backendHasItem) {
+        try {
+          await _backend.stop();
+        } catch (_) {}
+      }
+      _backendHasItem = false;
+      _setState(
+        _state.copyWith(
+          queue: _queue.state,
+          status: PlaybackStatus.idle,
+          position: Duration.zero,
+          duration: Duration.zero,
+          buffered: Duration.zero,
+          hasVideo: false,
+          tracks: const <TrackInfo>[],
+          selectedTracks: SelectedTracks.auto,
+          errorMessage: null,
+          resumeAvailable: false,
+          resumedFrom: null,
+        ),
+      );
+      await _persistQueue();
+      return;
+    }
+    await _persistQueue();
+    if (removingCurrent) {
       await _openCurrent(autoPlay: wasPlaying, auto: true);
     } else {
       _setState(_state.copyWith(queue: _queue.state));
@@ -1043,7 +1202,7 @@ class PlaybackService extends ChangeNotifier {
         completed: true,
       );
       final cur = _queue.state.currentIndex;
-      final next = _queue.nextIndex(auto: true);
+      final next = _nextPlayableIndex(auto: true);
       if (next == null) {
         // 单个播放 / 顺序播放到末尾：停住并标记完成。
         _generation++;

@@ -171,6 +171,8 @@ class ImageEditorPage extends StatefulWidget {
     required this.item,
     this.hotkeyBindings,
     this.onClose,
+    this.onToggleFullscreen,
+    this.isFullscreen = false,
   });
 
   final MediaItem item;
@@ -182,6 +184,10 @@ class ImageEditorPage extends StatefulWidget {
   /// 嵌入主窗口显示时的关闭回调（参数：是否覆盖了原图需要刷新）；
   /// 缺省为路由模式，直接 `Navigator.pop(overwritten)`（移动端用）。
   final ValueChanged<bool>? onClose;
+
+  /// 嵌入桌面外壳时由外壳统一切换全屏；全屏下 Esc 优先退出全屏。
+  final VoidCallback? onToggleFullscreen;
+  final bool isFullscreen;
 
   @override
   State<ImageEditorPage> createState() => _ImageEditorPageState();
@@ -262,7 +268,11 @@ class _ImageEditorPageState extends State<ImageEditorPage> {
         !chord.shift &&
         !chord.alt &&
         !chord.meta) {
-      // Esc：返回上一级（有未保存修改时先弹确认）。
+      // 全屏时 Esc 优先退出全屏；否则返回上一级（有未保存修改时先弹确认）。
+      if (widget.isFullscreen && widget.onToggleFullscreen != null) {
+        widget.onToggleFullscreen!();
+        return true;
+      }
       unawaited(_leaveEditor());
       return true;
     }
@@ -337,7 +347,10 @@ class _ImageEditorPageState extends State<ImageEditorPage> {
       _redo.clear();
     }
     final opsChanged = !listEquals(next.ops, _state.ops);
-    setState(() => _state = next);
+    setState(() {
+      _state = next;
+      _comparing = false;
+    });
     if (opsChanged) await _refreshPreview();
   }
 
@@ -366,7 +379,10 @@ class _ImageEditorPageState extends State<ImageEditorPage> {
     final prev = _undo.removeLast();
     _redo.add(_state);
     final opsChanged = !listEquals(prev.ops, _state.ops);
-    setState(() => _state = prev);
+    setState(() {
+      _state = prev;
+      _comparing = false;
+    });
     if (opsChanged) await _refreshPreview();
   }
 
@@ -375,20 +391,28 @@ class _ImageEditorPageState extends State<ImageEditorPage> {
     final next = _redo.removeLast();
     _undo.add(_state);
     final opsChanged = !listEquals(next.ops, _state.ops);
-    setState(() => _state = next);
+    setState(() {
+      _state = next;
+      _comparing = false;
+    });
     if (opsChanged) await _refreshPreview();
   }
 
   Future<void> _resetAll() async {
-    if (_state.isDefault) return;
+    if (_state.isDefault) {
+      _toast('当前没有可重置的修改');
+      return;
+    }
     await _applyState(const _Snapshot());
     if (_tool == _EditorTool.crop) _initCrop();
+    if (mounted) _toast('已重置全部修改');
   }
 
   void _selectTool(_EditorTool tool) {
     if (_busy) return;
     setState(() {
       _tool = tool;
+      _comparing = false;
       if (tool == _EditorTool.crop) _initCrop();
     });
   }
@@ -1028,31 +1052,62 @@ class _ImageEditorPageState extends State<ImageEditorPage> {
           tab(_EditorTool.rotate, Icons.rotate_90_degrees_cw_rounded, '旋转'),
           tab(_EditorTool.adjust, Icons.tune_rounded, '调整'),
           tab(_EditorTool.filter, Icons.filter_vintage_rounded, '滤镜'),
-          Tooltip(
-            message: '按住对比原图',
-            child: Listener(
-              onPointerDown: (_) => setState(() => _comparing = true),
-              onPointerUp: (_) => setState(() => _comparing = false),
-              onPointerCancel: (_) => setState(() => _comparing = false),
-              child: Container(
-                width: 44,
-                height: 48,
-                alignment: Alignment.center,
-                color: _comparing ? c.accentContainer : Colors.transparent,
-                child: Icon(
-                  Icons.compare_rounded,
-                  size: 20,
-                  color: _comparing ? c.accent : c.textSecondary,
-                ),
+          InkWell(
+            onTap: () => setState(() => _comparing = !_comparing),
+            child: Container(
+              width: 52,
+              height: 48,
+              color: _comparing
+                  ? c.accentContainer.withValues(alpha: 0.55)
+                  : Colors.transparent,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.compare_rounded,
+                    size: 19,
+                    color: _comparing ? c.accent : c.textSecondary,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '对比',
+                    style: TextStyle(
+                      color: _comparing ? c.accent : c.textSecondary,
+                      fontSize: 11,
+                      fontWeight: _comparing
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          IconButton(
-            tooltip: '重置全部',
-            onPressed: _busy || _state.isDefault ? null : _resetAll,
-            icon: Icon(
-              Icons.restart_alt_rounded,
-              color: _state.isDefault ? c.textTertiary : c.textSecondary,
+          InkWell(
+            onTap: _busy ? null : _resetAll,
+            child: Container(
+              width: 52,
+              height: 48,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.restart_alt_rounded,
+                    size: 20,
+                    color: _state.isDefault ? c.textTertiary : c.textSecondary,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '重置',
+                    style: TextStyle(
+                      color: _state.isDefault
+                          ? c.textTertiary
+                          : c.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -1132,21 +1187,53 @@ class _ImageEditorPageState extends State<ImageEditorPage> {
     }
     return Container(
       color: const Color(0xFF0B0D0C),
-      alignment: Alignment.center,
       padding: const EdgeInsets.all(24),
-      child: _comparing
-          ? Image.memory(
-              _basePreviewPng!,
-              gaplessPlayback: true,
-              fit: BoxFit.contain,
-              filterQuality: FilterQuality.medium,
-            )
-          : ColorFiltered(
-              colorFilter: ColorFilter.matrix(
-                ColorMatrices.total(_state.filter, _state.color),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Center(
+            child: _comparing
+                ? Image.memory(
+                    _basePreviewPng!,
+                    gaplessPlayback: true,
+                    fit: BoxFit.contain,
+                    filterQuality: FilterQuality.medium,
+                  )
+                : ColorFiltered(
+                    colorFilter: ColorFilter.matrix(
+                      ColorMatrices.total(_state.filter, _state.color),
+                    ),
+                    child: imageWidget,
+                  ),
+          ),
+          if (_comparing)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.accentContainer,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '原图对比中 · 松开或再点“对比”返回',
+                    style: TextStyle(
+                      color: c.accent,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
               ),
-              child: imageWidget,
             ),
+        ],
+      ),
     );
   }
 

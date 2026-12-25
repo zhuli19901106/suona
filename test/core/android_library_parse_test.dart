@@ -19,6 +19,7 @@ void main() {
             'sizeBytes': 2116844,
             'dateAddedMs': 1700000000000,
             'mime': 'audio/x-wav',
+            'folder': 'Music/SuonaTest/',
           },
           <String, Object?>{
             'uri': 'content://media/external/audio/media/35',
@@ -42,6 +43,7 @@ void main() {
         expect(a.durationMs, 12000);
         expect(a.sizeBytes, 2116844);
         expect(a.dateAddedMs, 1700000000000);
+        expect(a.relativePath, 'Music/SuonaTest/');
         final b = items[1];
         expect(b.fileName, '第2课.mp3');
         expect(b.title, '第2课'); // 空标题回退为文件名（去扩展名）

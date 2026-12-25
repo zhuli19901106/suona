@@ -13,6 +13,7 @@ import '../../core/models/app_settings.dart';
 import '../../core/models/hotkeys.dart';
 import '../../core/models/media_item.dart';
 import '../../core/utils/formatters.dart';
+import '../../platform/desktop/desktop_file_actions.dart';
 import '../../platform/desktop/hotkey_keymap.dart';
 import '../image_editor/image_editor_page.dart';
 import 'viewer_transform.dart';
@@ -30,6 +31,12 @@ class ImageViewerPage extends StatefulWidget {
     this.onClose,
     this.onIndexChanged,
     this.onOpenEditor,
+    this.onImageDeleted,
+    this.onToggleFullscreen,
+    this.isFullscreen = false,
+    this.hudVisible = true,
+    this.autoHideHudInSlideshow = false,
+    this.onSlideshowSettingsChanged,
     this.slideshowIntervalSeconds = 3,
     this.slideshowTransition = SlideshowTransition.fade,
     this.imageResolver,
@@ -58,13 +65,35 @@ class ImageViewerPage extends StatefulWidget {
   /// 点击“编辑”/按 E 时由外层接管（在内容区显示编辑器）；缺省 push 路由。
   final Future<bool> Function(MediaItem item)? onOpenEditor;
 
+  /// 图片被删除后通知外层同步查看器上下文。
+  final ValueChanged<MediaItem>? onImageDeleted;
+
+  /// 嵌入桌面外壳时由外壳统一切换全屏（隐藏标题栏/播放栏等 HUD）；缺省用窗口管理器。
+  final VoidCallback? onToggleFullscreen;
+
+  /// 外层当前是否处于全屏（嵌入模式下由外壳提供，用于 Esc 优先退出全屏）。
+  final bool isFullscreen;
+
+  /// 全屏沉浸时由外层控制：闲置隐藏查看器工具栏/提示，鼠标活动后恢复。
+  final bool hudVisible;
+
+  /// 幻灯片自动播放期间隐藏顶部 HUD（手机端用）；用户单击停止放映后恢复显示。
+  final bool autoHideHudInSlideshow;
+
+  /// 幻灯片播放中直接调整间隔 / 切换效果时写回设置（立即持久化）。
+  final void Function(int seconds, SlideshowTransition transition)?
+  onSlideshowSettingsChanged;
+
   @override
   State<ImageViewerPage> createState() => _ImageViewerPageState();
 }
 
 class _ImageViewerPageState extends State<ImageViewerPage>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  late List<MediaItem> _items;
   int _index = 0;
+  String? _notice;
+  Timer? _noticeTimer;
   int _loadGeneration = 0;
   ui.Image? _image;
   bool _loading = false;
@@ -86,6 +115,10 @@ class _ImageViewerPageState extends State<ImageViewerPage>
 
   // 幻灯片放映状态
   bool _slideshow = false;
+  bool _slideshowControlsVisible = false;
+  Timer? _slideshowControlsTimer;
+  late int _slideshowIntervalSeconds;
+  late SlideshowTransition _slideshowTransition;
   Timer? _slideTimer;
   final Set<ui.Image> _fadingOutImages = <ui.Image>{};
   final Set<Timer> _fadeDisposeTimers = <Timer>{};
@@ -97,12 +130,15 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   Offset _zoomFromOffset = Offset.zero;
   Offset _zoomToOffset = Offset.zero;
 
-  MediaItem get _current => widget.items[_index];
+  MediaItem get _current => _items[_index];
 
   @override
   void initState() {
     super.initState();
-    _index = widget.initialIndex.clamp(0, widget.items.length - 1);
+    _items = List<MediaItem>.of(widget.items);
+    _index = widget.initialIndex.clamp(0, _items.length - 1);
+    _slideshowIntervalSeconds = widget.slideshowIntervalSeconds.clamp(1, 10);
+    _slideshowTransition = widget.slideshowTransition;
     _zoomAnim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 180),
@@ -129,6 +165,38 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     if (!identical(oldWidget.hotkeyBindings, widget.hotkeyBindings)) {
       _rebuildChordActions();
     }
+    if (oldWidget.slideshowIntervalSeconds != widget.slideshowIntervalSeconds) {
+      _slideshowIntervalSeconds = widget.slideshowIntervalSeconds.clamp(1, 10);
+      if (_slideshow) _scheduleSlide();
+    }
+    if (oldWidget.slideshowTransition != widget.slideshowTransition) {
+      _slideshowTransition = widget.slideshowTransition;
+    }
+    if (!_sameItemList(oldWidget.items, widget.items) &&
+        !_sameItemList(_items, widget.items)) {
+      _items = List<MediaItem>.of(widget.items);
+      if (_items.isNotEmpty) {
+        _index = _index.clamp(0, _items.length - 1);
+      }
+    }
+  }
+
+  bool _sameItemList(List<MediaItem> a, List<MediaItem> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id) return false;
+    }
+    return true;
+  }
+
+  void _showNotice(String message) {
+    if (!mounted) return;
+    _noticeTimer?.cancel();
+    setState(() => _notice = message);
+    _noticeTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _notice = null);
+    });
   }
 
   void _rebuildChordActions() {
@@ -147,6 +215,8 @@ class _ImageViewerPageState extends State<ImageViewerPage>
       unawaited(_setWindowFullscreen(false));
     }
     _slideTimer?.cancel();
+    _slideshowControlsTimer?.cancel();
+    _noticeTimer?.cancel();
     for (final timer in _fadeDisposeTimers) {
       timer.cancel();
     }
@@ -172,23 +242,78 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   }
 
   void _startSlideshow() {
-    if (widget.items.length < 2) return;
-    setState(() => _slideshow = true);
+    if (_items.length < 2) return;
+    _slideshowControlsTimer?.cancel();
+    setState(() {
+      _slideshow = true;
+      _slideshowControlsVisible = true;
+    });
+    if (!widget.autoHideHudInSlideshow) {
+      _slideshowControlsTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted && _slideshow) {
+          setState(() => _slideshowControlsVisible = false);
+        }
+      });
+    }
     _scheduleSlide();
   }
 
   void _stopSlideshow() {
     _slideTimer?.cancel();
     _slideTimer = null;
-    if (_slideshow && mounted) setState(() => _slideshow = false);
+    _slideshowControlsTimer?.cancel();
+    _slideshowControlsTimer = null;
+    if ((_slideshow || _slideshowControlsVisible) && mounted) {
+      setState(() {
+        _slideshow = false;
+        _slideshowControlsVisible = false;
+      });
+    }
+  }
+
+  void _showSlideshowControls() {
+    if (!_slideshow || widget.autoHideHudInSlideshow) return;
+    _slideshowControlsTimer?.cancel();
+    _slideshowControlsTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && _slideshow) {
+        setState(() => _slideshowControlsVisible = false);
+      }
+    });
+    if (!_slideshowControlsVisible) {
+      setState(() => _slideshowControlsVisible = true);
+    }
+  }
+
+  void _setSlideshowInterval(int seconds) {
+    final next = seconds.clamp(1, 10);
+    if (next == _slideshowIntervalSeconds) return;
+    setState(() => _slideshowIntervalSeconds = next);
+    widget.onSlideshowSettingsChanged?.call(
+      _slideshowIntervalSeconds,
+      _slideshowTransition,
+    );
+    if (_slideshow) {
+      _scheduleSlide();
+      _showSlideshowControls();
+    }
+  }
+
+  void _setSlideshowTransition(SlideshowTransition transition) {
+    if (transition == _slideshowTransition) return;
+    setState(() => _slideshowTransition = transition);
+    widget.onSlideshowSettingsChanged?.call(
+      _slideshowIntervalSeconds,
+      _slideshowTransition,
+    );
+    _showSlideshowControls();
   }
 
   void _scheduleSlide() {
     _slideTimer?.cancel();
-    final seconds = widget.slideshowIntervalSeconds.clamp(1, 10);
+    final seconds = _slideshowIntervalSeconds.clamp(1, 10);
     _slideTimer = Timer(Duration(seconds: seconds), () {
       if (!mounted || !_slideshow) return;
-      _goTo((_index + 1) % widget.items.length);
+      _goTo((_index + 1) % _items.length);
       _scheduleSlide();
     });
   }
@@ -240,9 +365,32 @@ class _ImageViewerPageState extends State<ImageViewerPage>
         !kb.isShiftPressed &&
         !kb.isAltPressed &&
         !kb.isMetaPressed;
+    // 标准全屏快捷键：F11、Alt+Enter。
+    if ((event.logicalKey == LogicalKeyboardKey.f11 && noMods) ||
+        (event.logicalKey == LogicalKeyboardKey.enter &&
+            kb.isAltPressed &&
+            !kb.isControlPressed &&
+            !kb.isShiftPressed &&
+            !kb.isMetaPressed)) {
+      unawaited(_toggleFullscreen());
+      return true;
+    }
     // F5：开始 / 停止幻灯片放映（固定标准键，不占用可配置快捷键）。
     if (event.logicalKey == LogicalKeyboardKey.f5 && noMods) {
       _toggleSlideshow();
+      return true;
+    }
+    // 图片查看器专属：Delete 移到回收站；Ctrl+C 复制图片（文件 + 图像内容）。
+    if (event.logicalKey == LogicalKeyboardKey.delete && noMods) {
+      unawaited(_deleteCurrentImage());
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.keyC &&
+        kb.isControlPressed &&
+        !kb.isShiftPressed &&
+        !kb.isAltPressed &&
+        !kb.isMetaPressed) {
+      unawaited(_copyCurrentImage());
       return true;
     }
     final token = hotkeyTokenForLogicalKey(event.logicalKey);
@@ -256,13 +404,19 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     );
     final action = _chordActions[chord];
     if (action == null) {
-      // Esc：幻灯片放映中先停止幻灯片（停留在当前图片），否则关闭查看器。
+      // Esc：全屏时先退出全屏（幻灯片同时停止）；否则停止幻灯片或关闭查看器。
       if (chord.key == 'Escape' &&
           !chord.ctrl &&
           !chord.shift &&
           !chord.alt &&
           !chord.meta) {
-        if (_slideshow) {
+        final fullscreen = widget.onToggleFullscreen != null
+            ? widget.isFullscreen
+            : _windowFullscreen;
+        if (fullscreen) {
+          if (_slideshow) _stopSlideshow();
+          unawaited(_toggleFullscreen());
+        } else if (_slideshow) {
           _stopSlideshow();
         } else {
           _close();
@@ -275,7 +429,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
       case HotkeyAction.prevImage:
         if (_index > 0) _go(-1);
       case HotkeyAction.nextImage:
-        if (_index < widget.items.length - 1) _go(1);
+        if (_index < _items.length - 1) _go(1);
       case HotkeyAction.zoomIn:
         if (_image != null) _zoom(1.25, Offset.zero);
       case HotkeyAction.zoomOut:
@@ -307,6 +461,11 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   }
 
   Future<void> _toggleFullscreen() async {
+    final delegate = widget.onToggleFullscreen;
+    if (delegate != null) {
+      delegate();
+      return;
+    }
     final next = !_windowFullscreen;
     await _setWindowFullscreen(next);
     if (mounted) setState(() => _windowFullscreen = next);
@@ -398,7 +557,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
       }
       final old = _image;
       final fading =
-          _slideshow && widget.slideshowTransition == SlideshowTransition.fade;
+          _slideshow && _slideshowTransition == SlideshowTransition.fade;
       setState(() {
         _image = img;
         _resolvedLocalPath = path;
@@ -435,7 +594,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
 
   void _go(int delta) {
     final next = _index + delta;
-    if (next < 0 || next >= widget.items.length) return;
+    if (next < 0 || next >= _items.length) return;
     _goTo(next);
     if (_slideshow) _scheduleSlide();
   }
@@ -475,6 +634,74 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     _animateTransform(ctrl.actualSizeTarget);
   }
 
+  String? _currentLocalPath() {
+    final item = _current;
+    final fromUri = filePathFromMediaUri(item.uri);
+    if (fromUri != null) return fromUri;
+    return _resolvedLocalPath;
+  }
+
+  Future<void> _deleteCurrentImage() async {
+    if (_items.isEmpty) return;
+    final item = _current;
+    if (item.type != MediaType.image) return;
+    if (!Platform.isWindows) {
+      _showNotice('仅 Windows 支持移到回收站');
+      return;
+    }
+    final path = _currentLocalPath();
+    if (path == null || path.isEmpty) {
+      _showNotice('无法定位图片文件');
+      return;
+    }
+    final ok = await DesktopFileActions.recycleFile(path);
+    if (!mounted) return;
+    if (!ok) {
+      _showNotice('移到回收站失败');
+      return;
+    }
+    final removedIndex = _index;
+    final nextItems = List<MediaItem>.of(_items)..removeAt(removedIndex);
+    widget.onImageDeleted?.call(item);
+    if (!mounted) return;
+    if (nextItems.isEmpty) {
+      _showNotice('已移到回收站');
+      _close();
+      return;
+    }
+    var nextIndex = removedIndex;
+    if (nextIndex >= nextItems.length) nextIndex = nextItems.length - 1;
+    setState(() {
+      _items
+        ..clear()
+        ..addAll(nextItems);
+      _index = nextIndex;
+    });
+    widget.onIndexChanged?.call(nextIndex);
+    _showNotice('已移到回收站');
+    await _load();
+  }
+
+  Future<void> _copyCurrentImage() async {
+    if (_items.isEmpty) return;
+    if (!Platform.isWindows) {
+      _showNotice('仅 Windows 支持复制图片');
+      return;
+    }
+    final path = _currentLocalPath();
+    if (path == null || path.isEmpty) {
+      _showNotice('无法定位图片文件');
+      return;
+    }
+    if (!File(path).existsSync()) {
+      _showNotice('图片文件不存在');
+      return;
+    }
+    final ok = await DesktopFileActions.copyImageFile(path);
+    if (!mounted) return;
+    _showNotice(ok ? '已复制图片（可粘贴文件或图像）' : '复制图片失败');
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = SuonaColors.dark; // 查看器始终使用深色画布
@@ -493,251 +720,401 @@ class _ImageViewerPageState extends State<ImageViewerPage>
               }
             }
             final center = Offset(viewport.width / 2, viewport.height / 2);
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                // 画布
-                if (_image != null && ctrl != null)
-                  _wrapSlideTransition(_buildInteractiveCanvas(ctrl, center))
-                else if (_loading)
-                  const Center(
-                    child: CircularProgressIndicator(strokeWidth: 2.4),
-                  )
-                else if (_error != null)
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.broken_image_rounded,
-                            color: c.danger,
-                            size: 42,
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            _error!,
-                            style: TextStyle(
-                              color: c.textPrimary,
-                              fontSize: 13,
+            return Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerHover: (_) => _showSlideshowControls(),
+              onPointerMove: (_) => _showSlideshowControls(),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // 画布
+                  if (_image != null && ctrl != null)
+                    _wrapSlideTransition(_buildInteractiveCanvas(ctrl, center))
+                  else if (_loading)
+                    const Center(
+                      child: CircularProgressIndicator(strokeWidth: 2.4),
+                    )
+                  else if (_error != null)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.broken_image_rounded,
+                              color: c.danger,
+                              size: 42,
                             ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                // 顶部工具条（宽屏单行；窄屏分两行，工具按钮可横向滑动）
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  top: 0,
-                  child: Builder(
-                    builder: (context) {
-                      final narrow = constraints.maxWidth < 720;
-                      final backBtn = _toolButton(
-                        c,
-                        Icons.arrow_back_rounded,
-                        '关闭',
-                        () => _close(),
-                      );
-                      final titleBlock = Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _current.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (_showInfo) ...[
-                            const SizedBox(height: 2),
+                            const SizedBox(height: 12),
                             Text(
-                              '${_index + 1} / ${widget.items.length}  ·  '
-                              '${_image == null ? '…' : '${_image!.width}×${_image!.height}'}  ·  '
-                              '${formatBytes(_current.sizeBytes)}  ·  ${_lastLoggedZoom}%',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              _error!,
                               style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.62),
-                                fontSize: 11.5,
+                                color: c.textPrimary,
+                                fontSize: 13,
                               ),
+                              textAlign: TextAlign.center,
                             ),
                           ],
-                        ],
-                      );
-                      final prevBtn = _toolButton(
-                        c,
-                        Icons.chevron_left_rounded,
-                        '上一张',
-                        _index > 0 ? () => _go(-1) : null,
-                        large: true,
-                      );
-                      final nextBtn = _toolButton(
-                        c,
-                        Icons.chevron_right_rounded,
-                        '下一张',
-                        _index < widget.items.length - 1 ? () => _go(1) : null,
-                        large: true,
-                      );
-                      final zoomOutBtn = _toolButton(
-                        c,
-                        Icons.zoom_out_rounded,
-                        '缩小',
-                        _image == null
-                            ? null
-                            : () => _zoom(1 / 1.25, Offset.zero),
-                      );
-                      final fitBtn = _toolButton(
-                        c,
-                        Icons.fit_screen_rounded,
-                        '适应屏幕',
-                        _image == null ? null : _fit,
-                      );
-                      final zoomInBtn = _toolButton(
-                        c,
-                        Icons.zoom_in_rounded,
-                        '放大',
-                        _image == null ? null : () => _zoom(1.25, Offset.zero),
-                      );
-                      final rotateCwBtn = _toolButton(
-                        c,
-                        Icons.rotate_90_degrees_cw_rounded,
-                        '顺时针旋转 90°',
-                        _image == null ? null : () => _rotate(1),
-                      );
-                      final rotateCcwBtn = _toolButton(
-                        c,
-                        Icons.rotate_90_degrees_ccw_rounded,
-                        '逆时针旋转 90°',
-                        _image == null ? null : () => _rotate(-1),
-                      );
-                      final slideshowBtn = _toolButton(
-                        c,
-                        Icons.slideshow_rounded,
-                        _slideshow ? '停止幻灯片 (Esc)' : '幻灯片放映 (F5)',
-                        widget.items.length < 2 ? null : _toggleSlideshow,
-                        active: _slideshow,
-                      );
-                      final editBtn = OutlinedButton.icon(
-                        onPressed: _image == null || _loading
-                            ? null
-                            : () => unawaited(_openEditor()),
-                        icon: const Icon(Icons.tune_rounded, size: 16),
-                        label: const Text('编辑'),
-                      );
-                      return Container(
-                        padding: EdgeInsets.only(
-                          top: MediaQuery.paddingOf(context).top + 8,
-                          left: 12,
-                          right: 12,
-                          bottom: 10,
                         ),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.black.withValues(alpha: 0.72),
-                              Colors.transparent,
+                      ),
+                    ),
+                  // 顶部工具条（宽屏单行；窄屏分两行，工具按钮可横向滑动）
+                  if (widget.hudVisible &&
+                      !(widget.autoHideHudInSlideshow && _slideshow))
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      top: 0,
+                      child: Builder(
+                        builder: (context) {
+                          final narrow = constraints.maxWidth < 720;
+                          final backBtn = _toolButton(
+                            c,
+                            Icons.arrow_back_rounded,
+                            '关闭',
+                            () => _close(),
+                          );
+                          final titleBlock = Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _current.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (_showInfo) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${_index + 1} / ${_items.length}  ·  '
+                                  '${_image == null ? '…' : '${_image!.width}×${_image!.height}'}  ·  '
+                                  '${formatBytes(_current.sizeBytes)}  ·  ${_lastLoggedZoom}%',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.62),
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ],
                             ],
-                          ),
-                        ),
-                        child: narrow
-                            ? Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Row(
+                          );
+                          final prevBtn = _toolButton(
+                            c,
+                            Icons.chevron_left_rounded,
+                            '上一张',
+                            _index > 0 ? () => _go(-1) : null,
+                            large: true,
+                          );
+                          final nextBtn = _toolButton(
+                            c,
+                            Icons.chevron_right_rounded,
+                            '下一张',
+                            _index < _items.length - 1 ? () => _go(1) : null,
+                            large: true,
+                          );
+                          final zoomOutBtn = _toolButton(
+                            c,
+                            Icons.zoom_out_rounded,
+                            '缩小',
+                            _image == null
+                                ? null
+                                : () => _zoom(1 / 1.25, Offset.zero),
+                          );
+                          final fitBtn = _toolButton(
+                            c,
+                            Icons.fit_screen_rounded,
+                            '适应屏幕',
+                            _image == null ? null : _fit,
+                          );
+                          final zoomInBtn = _toolButton(
+                            c,
+                            Icons.zoom_in_rounded,
+                            '放大',
+                            _image == null
+                                ? null
+                                : () => _zoom(1.25, Offset.zero),
+                          );
+                          final rotateCwBtn = _toolButton(
+                            c,
+                            Icons.rotate_90_degrees_cw_rounded,
+                            '顺时针旋转 90°',
+                            _image == null ? null : () => _rotate(1),
+                          );
+                          final rotateCcwBtn = _toolButton(
+                            c,
+                            Icons.rotate_90_degrees_ccw_rounded,
+                            '逆时针旋转 90°',
+                            _image == null ? null : () => _rotate(-1),
+                          );
+                          final slideshowBtn = _toolButton(
+                            c,
+                            Icons.slideshow_rounded,
+                            _slideshow ? '停止幻灯片 (Esc)' : '幻灯片放映 (F5)',
+                            _items.length < 2 ? null : _toggleSlideshow,
+                            active: _slideshow,
+                          );
+                          final editBtn = OutlinedButton.icon(
+                            onPressed: _image == null || _loading
+                                ? null
+                                : () => unawaited(_openEditor()),
+                            icon: const Icon(Icons.tune_rounded, size: 16),
+                            label: const Text('编辑'),
+                          );
+                          return Container(
+                            padding: EdgeInsets.only(
+                              top: MediaQuery.paddingOf(context).top + 8,
+                              left: 12,
+                              right: 12,
+                              bottom: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.black.withValues(alpha: 0.72),
+                                  Colors.transparent,
+                                ],
+                              ),
+                            ),
+                            child: narrow
+                                ? Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          backBtn,
+                                          const SizedBox(width: 8),
+                                          Expanded(child: titleBlock),
+                                          const SizedBox(width: 8),
+                                          editBtn,
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      SizedBox(
+                                        height: 44,
+                                        child: ListView(
+                                          scrollDirection: Axis.horizontal,
+                                          children: [
+                                            prevBtn,
+                                            nextBtn,
+                                            const SizedBox(width: 6),
+                                            slideshowBtn,
+                                            zoomOutBtn,
+                                            fitBtn,
+                                            zoomInBtn,
+                                            rotateCwBtn,
+                                            rotateCcwBtn,
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Row(
                                     children: [
                                       backBtn,
                                       const SizedBox(width: 8),
                                       Expanded(child: titleBlock),
-                                      const SizedBox(width: 8),
+                                      prevBtn,
+                                      nextBtn,
+                                      const SizedBox(width: 6),
+                                      slideshowBtn,
+                                      zoomOutBtn,
+                                      fitBtn,
+                                      zoomInBtn,
+                                      rotateCwBtn,
+                                      rotateCcwBtn,
+                                      const SizedBox(width: 6),
                                       editBtn,
                                     ],
                                   ),
-                                  const SizedBox(height: 8),
-                                  SizedBox(
-                                    height: 44,
-                                    child: ListView(
-                                      scrollDirection: Axis.horizontal,
-                                      children: [
-                                        prevBtn,
-                                        nextBtn,
-                                        const SizedBox(width: 6),
-                                        slideshowBtn,
-                                        zoomOutBtn,
-                                        fitBtn,
-                                        zoomInBtn,
-                                        rotateCwBtn,
-                                        rotateCcwBtn,
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              )
-                            : Row(
-                                children: [
-                                  backBtn,
-                                  const SizedBox(width: 8),
-                                  Expanded(child: titleBlock),
-                                  prevBtn,
-                                  nextBtn,
-                                  const SizedBox(width: 6),
-                                  slideshowBtn,
-                                  zoomOutBtn,
-                                  fitBtn,
-                                  zoomInBtn,
-                                  rotateCwBtn,
-                                  rotateCcwBtn,
-                                  const SizedBox(width: 6),
-                                  editBtn,
-                                ],
+                          );
+                        },
+                      ),
+                    ),
+                  // 幻灯片播放中：底部居中直接调整间隔与切换效果。
+                  if (_slideshow &&
+                      widget.hudVisible &&
+                      _slideshowControlsVisible)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: MediaQuery.paddingOf(context).bottom + 14,
+                      child: Center(child: _buildSlideshowControls(c)),
+                    )
+                  // 普通查看模式底部提示。
+                  else if (widget.hudVisible && !_slideshow)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: MediaQuery.paddingOf(context).bottom + 14,
+                      child: Center(
+                        child: IgnorePointer(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.5),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              constraints.maxWidth < 720
+                                  ? '双指缩放 · 双击 适应/200% · 拖动平移 · 上方按钮旋转/编辑'
+                                  : '滚轮缩放 · 双击 适应/200% · 拖拽平移 · 顶部按钮切换/旋转 · F5 幻灯片',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.6),
+                                fontSize: 11,
                               ),
-                      );
-                    },
-                  ),
-                ),
-                // 底部提示
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 14,
-                  child: Center(
-                    child: IgnorePointer(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.5),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          _slideshow
-                              ? '幻灯片放映中 · ${_index + 1} / ${widget.items.length} · 单击画面${constraints.maxWidth < 720 ? '' : '或按 Esc'} 停止'
-                              : (constraints.maxWidth < 720
-                                    ? '双指缩放 · 双击 适应/200% · 拖动平移 · 上方按钮旋转/编辑'
-                                    : '滚轮缩放 · 双击 适应/200% · 拖拽平移 · 顶部按钮切换/旋转 · F5 幻灯片'),
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.6),
-                            fontSize: 11,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-              ],
+                  if (_notice != null)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 48,
+                      child: Center(
+                        child: IgnorePointer(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xE61D2421),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.14),
+                              ),
+                            ),
+                            child: Text(
+                              _notice!,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             );
           },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSlideshowControls(SuonaColors c) {
+    Widget transitionChip(String label, SlideshowTransition value) {
+      final selected = _slideshowTransition == value;
+      return InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: () => _setSlideshowTransition(value),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected ? c.accent : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected ? c.accent : Colors.white.withValues(alpha: 0.22),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? c.onAccent : Colors.white70,
+              fontSize: 11.5,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget stepButton({
+      required IconData icon,
+      required String tooltip,
+      required bool enabled,
+      required VoidCallback onTap,
+    }) {
+      return IconButton(
+        tooltip: tooltip,
+        onPressed: enabled ? onTap : null,
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+        iconSize: 18,
+        icon: Icon(icon, color: enabled ? Colors.white : Colors.white24),
+      );
+    }
+
+    return Material(
+      key: const ValueKey<String>('slideshow-controls'),
+      color: const Color(0xCC151A18),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(999),
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.slideshow_rounded,
+              size: 16,
+              color: Colors.white70,
+            ),
+            const SizedBox(width: 4),
+            stepButton(
+              icon: Icons.remove_rounded,
+              tooltip: '缩短幻灯片间隔',
+              enabled: _slideshowIntervalSeconds > 1,
+              onTap: () => _setSlideshowInterval(_slideshowIntervalSeconds - 1),
+            ),
+            SizedBox(
+              width: 38,
+              child: Text(
+                '${_slideshowIntervalSeconds} 秒',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+            stepButton(
+              icon: Icons.add_rounded,
+              tooltip: '增加幻灯片间隔',
+              enabled: _slideshowIntervalSeconds < 10,
+              onTap: () => _setSlideshowInterval(_slideshowIntervalSeconds + 1),
+            ),
+            Container(
+              width: 1,
+              height: 18,
+              margin: const EdgeInsets.symmetric(horizontal: 6),
+              color: Colors.white.withValues(alpha: 0.14),
+            ),
+            transitionChip('无', SlideshowTransition.none),
+            const SizedBox(width: 6),
+            transitionChip('淡入淡出', SlideshowTransition.fade),
+          ],
         ),
       ),
     );
@@ -825,7 +1202,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
 
   Widget _wrapSlideTransition(Widget canvas) {
     if (!_slideshow ||
-        widget.slideshowTransition != SlideshowTransition.fade ||
+        _slideshowTransition != SlideshowTransition.fade ||
         _image == null) {
       return canvas;
     }

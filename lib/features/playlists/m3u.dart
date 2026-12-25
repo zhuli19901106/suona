@@ -160,7 +160,7 @@ class M3uParser {
         final path = resolvedPathOrUri;
         final uri = normalizeMediaUri(path);
         type = classifyMediaName(baseNameOf(path));
-        if (type == null || type == MediaType.image) {
+        if (type == null) {
           skippedUnsupported++;
           continue;
         }
@@ -177,7 +177,7 @@ class M3uParser {
         continue;
       }
 
-      if (type == null || type == MediaType.image) {
+      if (type == null) {
         skippedUnsupported++;
         continue;
       }

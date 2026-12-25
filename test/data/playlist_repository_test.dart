@@ -51,7 +51,7 @@ void main() {
   });
 
   test(
-    'addItems dedupes, ignores images, supports move/sort/dedupe/remove',
+    'addItems dedupes, keeps mixed media, supports move/sort/dedupe/remove',
     () {
       final id = repo.create('混合列表');
       final added = repo.addItems(id, [
@@ -59,20 +59,22 @@ void main() {
         draft('第2课.mp3', dur: 1000),
         draft('第1课.mp3', dur: 2000),
         draft('第2课.mp3', dur: 1000), // 重复
-        draft('cover.jpg', type: MediaType.image), // 忽略
+        draft('cover.jpg', type: MediaType.image), // 图片也允许进入列表
         draft('clip.mp4', type: MediaType.video, dur: 5000),
       ]);
-      expect(added, 4);
+      expect(added, 5);
       expect(repo.items(id).map((e) => e.title).toList(), [
         '第10课',
         '第2课',
         '第1课',
+        'cover',
         'clip',
       ]);
 
       repo.sort(id, PlaylistSortField.name, true);
       expect(repo.items(id).map((e) => e.title).toList(), [
         'clip',
+        'cover',
         '第1课',
         '第2课',
         '第10课',
@@ -84,19 +86,34 @@ void main() {
         '第10课',
         '第1课',
         '第2课',
+        'cover',
       ]);
 
-      repo.move(id, 0, 3); // clip 移到最后
+      repo.move(id, 0, 4); // clip 移到最后
       expect(repo.items(id).last.title, 'clip');
 
       repo.removeAt(id, 0);
-      expect(repo.items(id).length, 3);
+      expect(repo.items(id).length, 4);
 
       expect(repo.dedupe(id), 0);
       expect(repo.removeWhere(id, (e) => e.title == '第1课'), 1);
-      expect(repo.items(id).length, 2);
+      expect(repo.items(id).length, 3);
     },
   );
+
+  test('removeIndices removes multiple entries in one rewrite', () {
+    final id = repo.create('批量删除');
+    repo.addItems(id, [
+      draft('a.mp3'),
+      draft('b.mp3'),
+      draft('c.mp3'),
+      draft('d.jpg', type: MediaType.image),
+    ]);
+    expect(repo.removeIndices(id, <int>{1, 3}), 2);
+    expect(repo.items(id).map((e) => e.title).toList(), ['a', 'c']);
+    expect(repo.find(id)!.itemCount, 2);
+    expect(repo.removeIndices(id, <int>{9}), 0);
+  });
 
   test('save queue as playlist and unique naming', () {
     final items = [
@@ -207,13 +224,14 @@ void main() {
         '#EXTINF:5,Clip\n'
         'D:\\videos\\clip.mp4\n';
     final res = repo.importM3u8(m3u, baseDir: r'D:\lists', name: '导入测试');
-    expect(res.added, 3);
+    expect(res.added, 4);
     expect(res.skippedDuplicate, 1);
     expect(res.skippedRemote, 1);
-    expect(res.skippedUnsupported, 1);
+    expect(res.skippedUnsupported, 0);
     expect(repo.items(res.playlist.id).map((e) => e.title).toList(), [
       '第一首',
       'Second',
+      'cover',
       'Clip',
     ]);
     expect(repo.items(res.playlist.id).first.uri, 'file:///D:/lists/a.mp3');
@@ -224,7 +242,7 @@ void main() {
 
     final res2 = repo.importM3u8(exported, name: '导入测试');
     expect(res2.playlist.name, '导入测试 (2)');
-    expect(res2.added, 3);
+    expect(res2.added, 4);
   });
 
   test('toMediaItem keeps stored mediaKey (Android SAF / cache copy keys stay stable)', () {

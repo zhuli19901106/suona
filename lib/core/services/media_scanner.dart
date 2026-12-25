@@ -22,6 +22,9 @@ class ScannedMedia {
 
   /// 可进入播放队列的条目：视频在前、音频在后（各自已按自然文件名排序）。
   List<MediaItem> get playable => <MediaItem>[...video, ...audio];
+
+  /// 混合文件夹的全部媒体：视频、音频、图片（各自已按自然文件名排序）。
+  List<MediaItem> get all => <MediaItem>[...video, ...audio, ...images];
 }
 
 MediaItem? _fileToMediaItem(String path, MediaType type) {

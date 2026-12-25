@@ -252,7 +252,7 @@ GROUP BY p.id
     }
   }
 
-  /// 追加（或 [prepend] 时插到最前）条目；自动去重（按规范化媒体键）并忽略图片；返回新增数量。
+  /// 追加（或 [prepend] 时插到最前）条目；自动去重（按规范化媒体键）；返回新增数量。
   int addItems(
     String playlistId,
     Iterable<PlaylistEntry> drafts, {
@@ -262,7 +262,6 @@ GROUP BY p.id
     final keys = existing.map((e) => e.mediaKey).toSet();
     final toAdd = <PlaylistEntry>[];
     for (final d in drafts) {
-      if (d.type == MediaType.image) continue;
       if (keys.add(d.mediaKey)) toAdd.add(d);
     }
     if (toAdd.isEmpty) return 0;
@@ -314,6 +313,20 @@ GROUP BY p.id
     if (index < 0 || index >= list.length) return;
     list.removeAt(index);
     _rewrite(playlistId, list);
+  }
+
+  /// 批量移除多个位置的条目（只重写一次数据库），返回实际移除数量。
+  int removeIndices(String playlistId, Iterable<int> indices) {
+    final remove = indices.toSet();
+    if (remove.isEmpty) return 0;
+    final list = List<PlaylistEntry>.of(items(playlistId));
+    final kept = <PlaylistEntry>[];
+    for (var i = 0; i < list.length; i++) {
+      if (!remove.contains(i)) kept.add(list[i]);
+    }
+    if (kept.length == list.length) return 0;
+    _rewrite(playlistId, kept);
+    return list.length - kept.length;
   }
 
   void move(String playlistId, int from, int to) {
@@ -425,7 +438,6 @@ GROUP BY p.id
     final toAdd = <PlaylistEntry>[];
     var duplicates = 0;
     for (final e in parsed.entries) {
-      if (e.type == MediaType.image) continue;
       final key = mediaKeyForUri(e.uri);
       if (!keys.add(key)) {
         duplicates++;
@@ -459,19 +471,17 @@ GROUP BY p.id
     final now = DateTime.now().millisecondsSinceEpoch;
     addItems(
       id,
-      queue
-          .where((e) => e.item.type != MediaType.image)
-          .map(
-            (e) => PlaylistEntry(
-              uri: e.item.uri,
-              mediaKey: e.item.id,
-              title: e.item.title,
-              type: e.item.type,
-              durationMs: e.item.durationMs,
-              sizeBytes: e.item.sizeBytes,
-              addedAtMs: now,
-            ),
-          ),
+      queue.map(
+        (e) => PlaylistEntry(
+          uri: e.item.uri,
+          mediaKey: e.item.id,
+          title: e.item.title,
+          type: e.item.type,
+          durationMs: e.item.durationMs,
+          sizeBytes: e.item.sizeBytes,
+          addedAtMs: now,
+        ),
+      ),
     );
     return find(id)!;
   }

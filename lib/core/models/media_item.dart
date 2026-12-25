@@ -106,6 +106,7 @@ class MediaItem {
     this.originPath,
     this.bucketId,
     this.bucketName,
+    this.relativePath,
   });
 
   final String id;
@@ -128,6 +129,9 @@ class MediaItem {
   /// Android MediaStore 桶或 SAF 目录名；桌面为相对目录名。
   final String? bucketId;
   final String? bucketName;
+
+  /// Android MediaStore RELATIVE_PATH（如 `Music/SuonaTest/`），用于定位所属目录。
+  final String? relativePath;
 
   /// 直接可用的本地路径（file:// 时）或 Android DATA 路径（仅作展示缓存）。
   final String? originPath;
@@ -155,6 +159,7 @@ class MediaItem {
     String? bucketId,
     String? bucketName,
     String? originPath,
+    String? relativePath,
   }) {
     final uri = normalizeMediaUri(source);
     final resolvedFileName = fileName ?? _fileNameFromSource(source);
@@ -182,6 +187,7 @@ class MediaItem {
       album: album,
       bucketId: bucketId,
       bucketName: bucketName,
+      relativePath: relativePath,
       originPath: originPath ?? filePathFromMediaUri(uri),
     );
   }
@@ -219,6 +225,7 @@ class MediaItem {
     String? bucketId,
     String? bucketName,
     String? originPath,
+    String? relativePath,
   }) {
     return MediaItem(
       id: id,
@@ -239,6 +246,7 @@ class MediaItem {
       album: album ?? this.album,
       bucketId: bucketId ?? this.bucketId,
       bucketName: bucketName ?? this.bucketName,
+      relativePath: relativePath ?? this.relativePath,
       originPath: originPath ?? this.originPath,
     );
   }
@@ -263,6 +271,7 @@ class MediaItem {
       'album': album,
       'bucketId': bucketId,
       'bucketName': bucketName,
+      'relativePath': relativePath,
       'originPath': originPath,
     };
   }
@@ -293,6 +302,7 @@ class MediaItem {
       album: json['album'] as String?,
       bucketId: json['bucketId'] as String?,
       bucketName: json['bucketName'] as String?,
+      relativePath: json['relativePath'] as String?,
       originPath: json['originPath'] as String?,
     );
   }

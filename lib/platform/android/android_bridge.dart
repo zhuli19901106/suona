@@ -224,6 +224,9 @@ class AndroidBridge {
         artist: clean(entry['artist']),
         album: clean(entry['album']),
         bucketName: clean(entry['bucketName']),
+        relativePath: entry['folder'] is String
+            ? entry['folder'] as String
+            : null,
       );
       out.add(item);
     }
@@ -255,6 +258,19 @@ class AndroidBridge {
     }();
     _thumbCache[key] = future;
     return future;
+  }
+
+  /// 查询一个 MediaStore content URI 所属的 RELATIVE_PATH（目录），用于“定位正在播放”跳转到所属目录。
+  static Future<String?> getMediaFolder({required String uri}) async {
+    if (!isSupported || !uri.startsWith('content://')) return null;
+    try {
+      return await _channel.invokeMethod<String>(
+        'getMediaFolder',
+        <String, Object>{'uri': uri},
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 把媒体 URI 解析为本地路径：`content://` 会复制到 `cache/incoming/<name>`（同名且大小一致时复用），

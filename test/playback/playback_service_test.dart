@@ -693,5 +693,59 @@ void main() {
       expect(disabledBackend.externalSubtitles, isEmpty);
       disabled.dispose();
     });
+
+    test('removeQueueItems removes multiple entries and keeps playback state consistent', () async {
+      await service.init();
+      final a = media('a.mp3');
+      final b = media('b.mp3');
+      final c = media('c.mp3');
+      final d = media('d.mp3');
+      await service.playQueue(<MediaItem>[a, b, c, d]);
+      await service.jumpTo(1); // b 正在播放
+      await service.removeQueueItems(<int>{0, 2});
+      expect(service.state.queue.entries.map((e) => e.item.title).toList(), [
+        'b',
+        'd',
+      ]);
+      expect(service.state.current?.id, b.id);
+      expect(service.state.status, PlaybackStatus.playing);
+
+      await service.removeQueueItems(<int>{0, 1});
+      expect(service.state.queue.entries, isEmpty);
+      expect(service.state.status, PlaybackStatus.idle);
+    });
+
+    test(
+      'mixed queue keeps images but skips them for playback and navigation',
+      () async {
+        await service.init();
+        final img1 = media('1.jpg', type: MediaType.image);
+        final audio = media('a.mp3');
+        final img2 = media('2.jpg', type: MediaType.image);
+        final video = media('b.mp4', type: MediaType.video);
+        await service.playQueue(<MediaItem>[
+          img1,
+          audio,
+          img2,
+          video,
+        ], mode: PlayMode.sequentialLoop);
+        expect(service.state.current?.id, audio.id);
+        expect(backend.opened, <String>[audio.uri]);
+
+        await service.next();
+        expect(service.state.current?.id, video.id);
+        expect(backend.opened.last, video.uri);
+
+        await service.next();
+        expect(service.state.current?.id, audio.id);
+
+        await service.previous();
+        expect(service.state.current?.id, video.id);
+
+        await service.playQueue(<MediaItem>[img1, img2]);
+        expect(service.state.status, PlaybackStatus.idle);
+        expect(service.state.queue.entries.length, 2);
+      },
+    );
   });
 }
