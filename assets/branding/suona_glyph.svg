@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Suona glyph">
+  <defs>
+    <linearGradient id="suona-mark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#27CE81"/>
+      <stop offset="1" stop-color="#0A8558"/>
+    </linearGradient>
+  </defs>
+  <!-- compact diagonal suona glyph (bell raised) for in-app headers and favicons -->
+  <g transform="translate(-22 30) scale(0.5)">
+    <g transform="translate(-10 10)">
+      <g transform="translate(512 512) rotate(-144) scale(0.92) translate(-512 -512)">
+        <path d="M512 148 L532 252 L492 252 Z" fill="#F0B542"/>
+        <rect x="484" y="246" width="56" height="28" rx="14" fill="url(#suona-mark)"/>
+        <path d="M488 272 L536 272 L549 588 L475 588 Z" fill="url(#suona-mark)"/>
+        <g fill="#FFFFFF">
+          <circle cx="512" cy="326" r="10.5"/>
+          <circle cx="512" cy="368" r="10.5"/>
+          <circle cx="512" cy="410" r="10.5"/>
+          <circle cx="512" cy="452" r="10.5"/>
+          <circle cx="512" cy="494" r="10.5"/>
+          <circle cx="512" cy="536" r="10.5"/>
+        </g>
+        <rect x="468" y="570" width="88" height="22" rx="11" fill="#F0B542"/>
+        <path d="M476 590 C 468 650 430 706 372 776 C 364 790 378 800 400 800 L 624 800 C 646 800 660 790 652 776 C 594 706 556 650 548 590 Z" fill="url(#suona-mark)"/>
+        <ellipse cx="512" cy="790" rx="146" ry="34" fill="url(#suona-mark)"/>
+        <ellipse cx="512" cy="792" rx="104" ry="19" fill="#FFFFFF"/>
+      </g>
+      <g fill="none" stroke="url(#suona-mark)" stroke-linecap="round">
+        <path d="M791 253 A152 152 0 0 0 678 165" stroke-width="24" stroke-opacity="0.7"/>
+        <path d="M839 232 A205 205 0 0 0 688 113" stroke-width="24" stroke-opacity="0.42"/>
+      </g>
+    </g>
+  </g>
+</svg>
