@@ -5,6 +5,7 @@ import '../../core/models/app_settings.dart';
 import '../../core/models/playback.dart';
 import '../../data/settings/settings_controller.dart';
 import '../../playback/playback_service.dart';
+import '../settings/audio_controls.dart';
 
 /// 移动端设置页：播放/音频/画面/外观/数据/关于。
 ///
@@ -27,6 +28,9 @@ class MobileSettingsPage extends StatelessWidget {
       ..skipInvalid = s.playback.skipInvalid
       ..rememberSpeed = s.playback.rememberSpeed
       ..setHardwareAcceleration(s.video.hwAccel);
+    playback.setGainPercent(s.audio.gainPercent);
+    playback.setEqualizerPreset(s.audio.equalizerPreset);
+    playback.setReverbPreset(s.audio.reverbPreset);
   }
 
   void _toast(BuildContext context, String message) {
@@ -179,8 +183,8 @@ class MobileSettingsPage extends StatelessWidget {
                 },
               ),
               SwitchListTile(
-                title: const Text('打断结束后恢复播放'),
-                subtitle: const Text('被通话或其他应用打断暂停后，打断结束自动继续'),
+                title: const Text('通话/会议结束后恢复播放'),
+                subtitle: const Text('检测到电话、语音/视频通话或会议时暂停，结束后自动继续'),
                 value: a.resumeOnInterruption,
                 onChanged: (value) {
                   settings.update(
@@ -189,6 +193,21 @@ class MobileSettingsPage extends StatelessWidget {
                     ),
                   );
                 },
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: GainControlPanel(
+                  playback: playback,
+                  settings: settings,
+                ),
+              ),
+              const Divider(height: 24),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: AudioEffectsPanel(
+                  playback: playback,
+                  settings: settings,
+                ),
               ),
               _section(c, '画面'),
               SwitchListTile(
@@ -289,7 +308,7 @@ class MobileSettingsPage extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Suona 0.1.0',
+                            'Suona 0.1.1',
                             style: TextStyle(
                               color: c.textPrimary,
                               fontSize: 15,

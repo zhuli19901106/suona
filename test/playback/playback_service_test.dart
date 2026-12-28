@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit_video/media_kit_video.dart' as mkv;
 import 'package:path/path.dart' as p;
 import 'package:suona/core/media/media_classifier.dart';
+import 'package:suona/core/models/audio_effects.dart';
 import 'package:suona/core/models/media_item.dart';
 import 'package:suona/core/models/playback.dart';
 import 'package:suona/playback/playback_backend.dart';
@@ -20,8 +21,10 @@ class FakeBackend implements PlaybackBackend {
   final List<Duration> seeks = <Duration>[];
   final List<double> rates = <double>[];
   final List<double> volumes = <double>[];
+  final Map<String, String> properties = <String, String>{};
   final Set<String> failingUris = <String>{};
   final Map<String, Duration> durations = <String, Duration>{};
+  int ensureVideoControllerCalls = 0;
   bool playing = false;
   bool stopCalled = false;
   bool hasVideo = false;
@@ -57,7 +60,9 @@ class FakeBackend implements PlaybackBackend {
   @override
   Future<void> ensureVideoController({
     required bool hardwareAcceleration,
-  }) async {}
+  }) async {
+    ensureVideoControllerCalls++;
+  }
 
   @override
   mkv.VideoController? get videoController => null;
@@ -129,7 +134,9 @@ class FakeBackend implements PlaybackBackend {
   }
 
   @override
-  Future<void> setProperty(String name, String value) async {}
+  Future<void> setProperty(String name, String value) async {
+    properties[name] = value;
+  }
 
   @override
   Future<void> resetPlaybackProperties() async {}
@@ -389,6 +396,50 @@ void main() {
       expect(service.state.errorMessage, contains('bad'));
     });
 
+    test(
+      'all invalid queue in sequentialLoop tries each item once and stops',
+      () async {
+        final bads = <MediaItem>[
+          media('bad1.mp3'),
+          media('bad2.mp3'),
+          media('bad3.mp3'),
+        ];
+        for (final b in bads) {
+          backend.failingUris.add(b.uri);
+        }
+        await service.playQueue(bads, mode: PlayMode.sequentialLoop);
+        await settle(900);
+        expect(backend.opened, hasLength(bads.length));
+        expect(backend.opened.toSet(), bads.map((e) => e.uri).toSet());
+        expect(service.state.status, PlaybackStatus.error);
+      },
+    );
+
+    test(
+      'unsupported encrypted extension is skipped without opening backend',
+      () async {
+        final kgm = MediaItem.fromSource(
+          'D:/media/secret.kgm',
+          type: MediaType.audio,
+        );
+        final good = media('good.mp3');
+        await service.playQueue([kgm, good], mode: PlayMode.sequentialLoop);
+        await settle(250);
+        expect(service.state.current?.title, 'good');
+        expect(service.state.status, PlaybackStatus.playing);
+        expect(backend.opened, [good.uri]);
+      },
+    );
+
+    test('audio playback does not attach video controller', () async {
+      await service.playQueue([media('a.mp3')]);
+      await settle();
+      expect(backend.ensureVideoControllerCalls, 0);
+      await service.playQueue([media('v.mp4', type: MediaType.video)]);
+      await settle();
+      expect(backend.ensureVideoControllerCalls, 1);
+    });
+
     test('manual next/previous and seek behavior', () async {
       final items = [media('a.mp3'), media('b.mp3'), media('c.mp3')];
       await service.playQueue(items, mode: PlayMode.sequential);
@@ -614,6 +665,41 @@ void main() {
       expect(backend.volumes.last, 0); // muted keeps engine at 0
       await service.toggleMute();
       expect(backend.volumes.last, 60);
+    });
+
+    test('global gain scales backend volume 10%-500% and clamps', () async {
+      await service.playQueue([media('a.mp3')]);
+      await settle();
+      await service.setVolume(50);
+      await service.setGainPercent(200);
+      expect(service.gainPercent, 200);
+      expect(backend.volumes.last, 100);
+      await service.setGainPercent(500);
+      expect(backend.volumes.last, 250);
+      await service.setGainPercent(5);
+      expect(service.gainPercent, 10);
+      expect(backend.volumes.last, closeTo(5, 0.001));
+      await service.setGainPercent(9999);
+      expect(service.gainPercent, 500);
+      await service.toggleMute();
+      expect(backend.volumes.last, 0);
+      await service.toggleMute();
+      expect(backend.volumes.last, 250);
+    });
+
+    test('equalizer and reverb presets update mpv af filter chain', () async {
+      await service.playQueue([media('a.mp3')]);
+      await settle();
+      expect(backend.properties['af'], '');
+      await service.setEqualizerPreset(EqualizerPreset.rock);
+      expect(backend.properties['af'], contains('equalizer=f=100'));
+      expect(backend.properties['af'], contains('lavfi=['));
+      await service.setReverbPreset(ReverbPreset.hall);
+      expect(backend.properties['af'], contains('aecho='));
+      expect(backend.properties['af'], contains('equalizer=f=100'));
+      await service.setEqualizerPreset(EqualizerPreset.off);
+      await service.setReverbPreset(ReverbPreset.off);
+      expect(backend.properties['af'], '');
     });
 
     test('flush stores progress and queue', () async {

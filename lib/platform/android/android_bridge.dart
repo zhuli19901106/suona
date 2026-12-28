@@ -207,6 +207,10 @@ class AndroidBridge {
       final uri = clean(entry['uri']);
       if (uri == null) continue;
       final fileName = clean(entry['name']) ?? uri.split('/').last;
+      // 过滤 MediaStore 里扫进来的不支持格式（如 KGM/NCM 等加密音频）：
+      // 文件名带可识别扩展名但不在支持列表里时直接跳过。
+      final ext = extensionFromName(fileName);
+      if (ext != null && classifyMediaExtension(ext) != type) continue;
       final title = clean(entry['title']);
       final item = MediaItem.fromSource(
         uri,
@@ -268,6 +272,17 @@ class AndroidBridge {
         'getMediaFolder',
         <String, Object>{'uri': uri},
       );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 读取系统当前音频模式（AudioManager.mode）：
+  /// 2=通话中、3=语音/视频通话或会议通信模式、4=来电筛选。
+  static Future<int?> getAudioMode() async {
+    if (!isSupported) return null;
+    try {
+      return await _channel.invokeMethod<int>('getAudioMode');
     } catch (_) {
       return null;
     }

@@ -29,6 +29,7 @@ import '../../features/history/history_grouping.dart';
 import '../../features/image_editor/image_editor_page.dart';
 import '../../features/image_viewer/image_viewer_page.dart';
 import '../../features/playlists/playlist_name_dialog.dart';
+import '../settings/audio_controls.dart';
 import '../settings/desktop_settings_dialog.dart';
 import 'auto_scroll_text.dart';
 import 'instant_select_double_tap.dart';
@@ -563,6 +564,7 @@ class _DesktopShellState extends State<DesktopShell>
   }
 
   void _handleQueueRowSelect(int original) {
+    _queueListFocus.requestFocus();
     final kb = HardwareKeyboard.instance;
     if (kb.isShiftPressed) {
       final rows = _filteredQueueEntries(_pb.state.queue.entries);
@@ -627,6 +629,7 @@ class _DesktopShellState extends State<DesktopShell>
   }
 
   void _handlePlaylistRowSelect(int original) {
+    _playlistListFocus.requestFocus();
     final kb = HardwareKeyboard.instance;
     if (kb.isShiftPressed) {
       final rows = _filteredPlaylistEntries();
@@ -712,6 +715,11 @@ class _DesktopShellState extends State<DesktopShell>
     if (!_isNavKeyEvent(event)) return KeyEventResult.ignored;
     final key = event.logicalKey;
     final shift = HardwareKeyboard.instance.isShiftPressed;
+    if (event is KeyDownEvent && key == LogicalKeyboardKey.delete) {
+      if (_queueSelectedIndices.isEmpty) return KeyEventResult.ignored;
+      unawaited(_removeSelectedQueueItems());
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.escape) {
       _queueSearchFocus.requestFocus();
       return KeyEventResult.handled;
@@ -811,6 +819,14 @@ class _DesktopShellState extends State<DesktopShell>
   KeyEventResult _onPlaylistListKey(FocusNode node, KeyEvent event) {
     if (!_isNavKeyEvent(event)) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    if (event is KeyDownEvent && key == LogicalKeyboardKey.delete) {
+      final pl = _findPlaylist(_selectedPlaylistId);
+      if (pl == null || _playlistSelectedIndices.isEmpty) {
+        return KeyEventResult.ignored;
+      }
+      _removeSelectedPlaylistEntries(pl);
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.escape) {
       _playlistSearchFocus.requestFocus();
       return KeyEventResult.handled;
@@ -1264,6 +1280,9 @@ class _DesktopShellState extends State<DesktopShell>
     _pb.rememberSpeed = s.playback.rememberSpeed;
     _pb.autoLoadSiblingSubtitles = s.video.autoLoadSiblingSubtitles;
     _pb.setHardwareAcceleration(s.video.hwAccel);
+    unawaited(_pb.setGainPercent(s.audio.gainPercent));
+    unawaited(_pb.setEqualizerPreset(s.audio.equalizerPreset));
+    unawaited(_pb.setReverbPreset(s.audio.reverbPreset));
   }
 
   /// 按“总在最前”设置应用窗口置顶状态（默认关闭；变化时才调用窗口管理器）。
@@ -1746,8 +1765,20 @@ class _DesktopShellState extends State<DesktopShell>
     if (route != null && !route.isCurrent) return false;
     // 文本框输入期间暂停快捷键，避免把数字/字母当成播放控制。
     if (_isEditingText()) return false;
-    // 列表键盘导航（搜索匹配条目）期间方向键交给列表本身。
+    // 列表键盘导航（搜索匹配条目）期间方向键交给列表本身；
+    // 但 Delete / Ctrl+A 是列表多选操作，需要继续处理。
     if (_queueListFocus.hasPrimaryFocus || _playlistListFocus.hasPrimaryFocus) {
+      if (key == LogicalKeyboardKey.delete) {
+        return _deleteSelectedEntry();
+      }
+      if (!isRepeat &&
+          kb.isControlPressed &&
+          !kb.isShiftPressed &&
+          !kb.isAltPressed &&
+          !kb.isMetaPressed &&
+          key == LogicalKeyboardKey.keyA) {
+        return _selectAllActivePanel();
+      }
       return false;
     }
     // 标准按键：Alt+Enter 全屏切换。
@@ -3251,8 +3282,45 @@ class _DesktopShellState extends State<DesktopShell>
             color: c.textSecondary,
           ),
         ),
+        Tooltip(
+          message: '全局音量增益（10%–500%）',
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => showGainDialog(
+              context,
+              playback: _pb,
+              settings: widget.settings,
+            ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+              decoration: BoxDecoration(
+                color: c.surfaceVariant,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.graphic_eq_rounded, size: 15, color: c.accent),
+                  const SizedBox(width: 3),
+                  Text(
+                    '${widget.settings.settings.audio.gainPercent}%',
+                    style: TextStyle(
+                      color: c.textPrimary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
         SizedBox(
-          width: 96,
+          width: 88,
           child: Slider(
             value: state.volume.clamp(0, 100).toDouble(),
             max: 100,

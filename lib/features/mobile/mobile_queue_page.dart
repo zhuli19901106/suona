@@ -26,6 +26,8 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
   final ScrollController _scroll = ScrollController();
   bool _showLocate = false;
   bool _locating = false;
+  bool _selectionMode = false;
+  final Set<int> _selectedIndices = <int>{};
 
   PlaybackService get playback => widget.playback;
 
@@ -109,7 +111,78 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
         ],
       ),
     );
-    if (ok == true) await playback.clearQueue();
+    if (ok == true) {
+      _exitSelection();
+      await playback.clearQueue();
+    }
+  }
+
+  void _exitSelection() {
+    if (!_selectionMode && _selectedIndices.isEmpty) return;
+    setState(() {
+      _selectionMode = false;
+      _selectedIndices.clear();
+    });
+  }
+
+  void _toggleSelection(int index) {
+    setState(() {
+      if (!_selectedIndices.add(index)) _selectedIndices.remove(index);
+    });
+  }
+
+  void _enterSelection(int index) {
+    setState(() {
+      _selectionMode = true;
+      _selectedIndices.add(index);
+    });
+  }
+
+  void _toggleSelectAll(int count) {
+    setState(() {
+      if (_selectedIndices.length == count && count > 0) {
+        _selectedIndices.clear();
+      } else {
+        _selectedIndices
+          ..clear()
+          ..addAll(<int>[for (var i = 0; i < count; i++) i]);
+      }
+    });
+  }
+
+  Future<void> _confirmRemoveSelected(BuildContext context) async {
+    final n = _selectedIndices.length;
+    if (n == 0) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('从当前队列移除 $n 项？'),
+        content: const Text('仅从播放队列移除这些条目，不会删除手机里的本地文件。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('移除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final targets = Set<int>.of(_selectedIndices);
+    _exitSelection();
+    await playback.removeQueueItems(targets);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('已从队列移除 ${targets.length} 项（未删除本地文件）'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   @override
@@ -120,6 +193,11 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
         final c = SuonaColors.of(context);
         final st = playback.state;
         final entries = st.queue.entries;
+        _selectedIndices.removeWhere((i) => i < 0 || i >= entries.length);
+        final selecting = _selectionMode && entries.isNotEmpty;
+        final selectedCount = _selectedIndices.length;
+        final allSelected =
+            entries.isNotEmpty && selectedCount == entries.length;
         return Scaffold(
           backgroundColor: c.bg,
           appBar: AppBar(
@@ -127,27 +205,75 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
             foregroundColor: c.textPrimary,
             elevation: 0,
             scrolledUnderElevation: 0,
+            leading: selecting
+                ? IconButton(
+                    tooltip: '退出多选',
+                    onPressed: _exitSelection,
+                    icon: Icon(Icons.close_rounded, color: c.textSecondary),
+                  )
+                : null,
             title: Text(
-              '当前队列 · ${entries.length} 项',
+              selecting
+                  ? '已选 $selectedCount 项'
+                  : '当前队列 · ${entries.length} 项',
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
             ),
-            actions: [
-              IconButton(
-                tooltip: '清空队列',
-                onPressed: entries.isEmpty
-                    ? null
-                    : () => _confirmClear(context),
-                icon: Icon(
-                  Icons.delete_sweep_outlined,
-                  color: entries.isEmpty ? c.textTertiary : c.textSecondary,
-                ),
-              ),
-              IconButton(
-                tooltip: '添加歌曲',
-                onPressed: () => _openAddSongs(context),
-                icon: Icon(Icons.add_rounded, color: c.textSecondary),
-              ),
-            ],
+            actions: selecting
+                ? [
+                    IconButton(
+                      tooltip: allSelected ? '取消全选' : '全选',
+                      onPressed: () => _toggleSelectAll(entries.length),
+                      icon: Icon(
+                        allSelected
+                            ? Icons.deselect_rounded
+                            : Icons.select_all_rounded,
+                        color: c.textSecondary,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '从队列移除选中项',
+                      onPressed: selectedCount == 0
+                          ? null
+                          : () => _confirmRemoveSelected(context),
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        color: selectedCount == 0
+                            ? c.textTertiary
+                            : c.danger,
+                      ),
+                    ),
+                  ]
+                : [
+                    IconButton(
+                      tooltip: '多选',
+                      onPressed: entries.isEmpty
+                          ? null
+                          : () => setState(() => _selectionMode = true),
+                      icon: Icon(
+                        Icons.checklist_rounded,
+                        color: entries.isEmpty
+                            ? c.textTertiary
+                            : c.textSecondary,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '清空队列',
+                      onPressed: entries.isEmpty
+                          ? null
+                          : () => _confirmClear(context),
+                      icon: Icon(
+                        Icons.delete_sweep_outlined,
+                        color: entries.isEmpty
+                            ? c.textTertiary
+                            : c.textSecondary,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '添加歌曲',
+                      onPressed: () => _openAddSongs(context),
+                      icon: Icon(Icons.add_rounded, color: c.textSecondary),
+                    ),
+                  ],
           ),
           body: entries.isEmpty
               ? _buildEmpty(c, context)
@@ -208,7 +334,9 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              '拖动左侧图标调整顺序，点条目切换播放',
+                              selecting
+                                  ? '点按条目勾选，右上角可批量移除（不会删除本地文件）'
+                                  : '拖动左侧图标调整顺序，点条目切换播放，长按多选',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -228,18 +356,21 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
                             buildDefaultDragHandles: false,
                             padding: const EdgeInsets.only(bottom: 16),
                             itemCount: entries.length,
-                            onReorder: (oldIndex, newIndex) {
-                              var target = newIndex;
-                              if (target > oldIndex) target -= 1;
-                              if (target == oldIndex) return;
-                              unawaited(
-                                playback.moveQueueItem(oldIndex, target),
-                              );
-                            },
+                            onReorder: selecting
+                                ? (oldIndex, newIndex) {}
+                                : (oldIndex, newIndex) {
+                                    var target = newIndex;
+                                    if (target > oldIndex) target -= 1;
+                                    if (target == oldIndex) return;
+                                    unawaited(
+                                      playback.moveQueueItem(oldIndex, target),
+                                    );
+                                  },
                             itemBuilder: (context, index) {
                               final entry = entries[index];
                               final item = entry.item;
                               final current = index == st.queue.currentIndex;
+                              final selected = _selectedIndices.contains(index);
                               final sub = current && st.duration > Duration.zero
                                   ? '${st.isPlaying ? '正在播放' : '已暂停'} · ${formatDuration(st.position)} / ${formatDuration(st.duration)}'
                                   : (item.durationMs != null &&
@@ -256,29 +387,50 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
                                 ),
                                 height: 72,
                                 decoration: BoxDecoration(
-                                  color: current
-                                      ? c.accentContainer.withValues(alpha: 0.4)
-                                      : Colors.transparent,
+                                  color: selected
+                                      ? c.accentContainer.withValues(
+                                          alpha: 0.55,
+                                        )
+                                      : (current
+                                            ? c.accentContainer.withValues(
+                                                alpha: 0.4,
+                                              )
+                                            : Colors.transparent),
                                   border: Border(
                                     bottom: BorderSide(color: c.border),
                                   ),
                                 ),
                                 child: Row(
                                   children: [
-                                    ReorderableDragStartListener(
-                                      index: index,
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 12,
+                                    if (selecting)
+                                      IconButton(
+                                        tooltip: selected ? '取消选择' : '选择',
+                                        onPressed: () => _toggleSelection(index),
+                                        icon: Icon(
+                                          selected
+                                              ? Icons.check_circle_rounded
+                                              : Icons
+                                                    .radio_button_unchecked_rounded,
+                                          color: selected
+                                              ? c.accent
+                                              : c.textTertiary,
                                         ),
-                                        child: Icon(
-                                          Icons.drag_indicator_rounded,
-                                          size: 20,
-                                          color: c.textTertiary,
+                                      )
+                                    else
+                                      ReorderableDragStartListener(
+                                        index: index,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 12,
+                                          ),
+                                          child: Icon(
+                                            Icons.drag_indicator_rounded,
+                                            size: 20,
+                                            color: c.textTertiary,
+                                          ),
                                         ),
                                       ),
-                                    ),
                                     if (item.type == MediaType.video &&
                                         item.uri.startsWith('content://')) ...[
                                       MediaThumb(
@@ -291,8 +443,22 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
                                     ],
                                     Expanded(
                                       child: InkWell(
-                                        onTap: () =>
-                                            unawaited(playback.jumpTo(index)),
+                                        onTap: () {
+                                          if (selecting) {
+                                            _toggleSelection(index);
+                                          } else {
+                                            unawaited(
+                                              playback.jumpTo(index),
+                                            );
+                                          }
+                                        },
+                                        onLongPress: () {
+                                          if (selecting) {
+                                            _toggleSelection(index);
+                                          } else {
+                                            _enterSelection(index);
+                                          }
+                                        },
                                         child: Padding(
                                           padding: const EdgeInsets.symmetric(
                                             vertical: 8,
@@ -349,17 +515,18 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
                                         ),
                                       ),
                                     ),
-                                    IconButton(
-                                      tooltip: '从队列移除',
-                                      onPressed: () => unawaited(
-                                        playback.removeQueueItem(index),
+                                    if (!selecting)
+                                      IconButton(
+                                        tooltip: '从队列移除',
+                                        onPressed: () => unawaited(
+                                          playback.removeQueueItem(index),
+                                        ),
+                                        icon: Icon(
+                                          Icons.close_rounded,
+                                          size: 20,
+                                          color: c.textTertiary,
+                                        ),
                                       ),
-                                      icon: Icon(
-                                        Icons.close_rounded,
-                                        size: 20,
-                                        color: c.textTertiary,
-                                      ),
-                                    ),
                                   ],
                                 ),
                               );

@@ -7,6 +7,7 @@ import 'package:media_kit_video/media_kit_video.dart' as mkv;
 import 'package:path/path.dart' as p;
 
 import '../core/media/media_classifier.dart';
+import '../core/models/audio_effects.dart';
 import '../core/models/media_item.dart';
 import '../core/models/playback.dart';
 import '../features/video_player/subtitle_finder.dart';
@@ -216,9 +217,14 @@ class PlaybackService extends ChangeNotifier {
   bool restoreLastSession;
 
   bool _hwAccel;
+  int _gainPercent = kDefaultGainPercent;
+  EqualizerPreset equalizerPreset = EqualizerPreset.off;
+  ReverbPreset reverbPreset = ReverbPreset.off;
+  final Set<int> _skipVisited = <int>{};
 
   PlaybackState _state = PlaybackState.initial;
   PlaybackState get state => _state;
+  int get gainPercent => _gainPercent;
 
   StreamSubscription<BackendEvent>? _backendSub;
   Timer? _progressTimer;
@@ -278,6 +284,7 @@ class PlaybackService extends ChangeNotifier {
     _backendHasItem = false;
     _lastRateType = null;
     _consecutiveFailures = 0;
+    _skipVisited.clear();
     _hasVideoDetected = false;
     _videoWidth = null;
     _videoHeight = null;
@@ -329,6 +336,8 @@ class PlaybackService extends ChangeNotifier {
     String? sourceId,
   }) async {
     if (items.isEmpty) return;
+    _consecutiveFailures = 0;
+    _skipVisited.clear();
     _queue.replace(
       items.map((e) => QueueEntry(item: e)).toList(growable: false),
       startIndex: startIndex,
@@ -346,6 +355,8 @@ class PlaybackService extends ChangeNotifier {
     String? sourceKind,
     String? sourceId,
   }) async {
+    _consecutiveFailures = 0;
+    _skipVisited.clear();
     final existingIndex = _queue.state.entries.indexWhere(
       (e) => e.item.id == item.id,
     );
@@ -384,6 +395,8 @@ class PlaybackService extends ChangeNotifier {
   Future<void> jumpTo(int index) async {
     final n = _queue.state.entries.length;
     if (index < 0 || index >= n) return;
+    _consecutiveFailures = 0;
+    _skipVisited.clear();
     if (index == _queue.state.currentIndex) {
       if (_backendHasItem) {
         if (_state.status == PlaybackStatus.completed ||
@@ -459,6 +472,24 @@ class PlaybackService extends ChangeNotifier {
       );
       return;
     }
+    if (_hasUnsupportedExtension(item)) {
+      _backendHasItem = false;
+      _setState(
+        _state.copyWith(
+          queue: _queue.state,
+          status: PlaybackStatus.error,
+          errorMessage: '不支持的媒体格式：${item.fileName}',
+          tracks: const <TrackInfo>[],
+          selectedTracks: SelectedTracks.auto,
+          resumeAvailable: false,
+          resumedFrom: null,
+        ),
+      );
+      if (auto && skipInvalid) {
+        await _trySkipAfterFailure(gen);
+      }
+      return;
+    }
     bool resetRate = !rememberSpeed || _lastRateType != item.type;
     if (resetRate) {
       _state = _state.copyWith(rate: 1.0);
@@ -485,9 +516,12 @@ class PlaybackService extends ChangeNotifier {
       ),
     );
     try {
-      // 必须先创建/挂接 VideoController，再 open；否则 mpv 的 vo=libmpv 没有 render context。
-      await _backend.ensureVideoController(hardwareAcceleration: _hwAccel);
-      if (gen != _generation) return;
+      // 仅视频需要先创建/挂接 VideoController；纯音频不挂视频输出，既省资源，
+      // 也避免媒体切换时因 VideoController 等待 Flutter 下一帧而在窗口失焦时卡住。
+      if (item.type == MediaType.video) {
+        await _backend.ensureVideoController(hardwareAcceleration: _hwAccel);
+        if (gen != _generation) return;
+      }
       // 先解析来源（Android 的 content:// 需要复制到应用缓存），再交给 mpv 打开。
       final sourceUri = uriResolver == null
           ? item.uri
@@ -523,6 +557,7 @@ class PlaybackService extends ChangeNotifier {
       final openDuration = _backend.currentDuration;
       _backendHasItem = true;
       _consecutiveFailures = 0;
+      _skipVisited.clear();
       if (markPlayed) {
         await progress.touchPlayed(item, playedAt: DateTime.now());
       }
@@ -544,8 +579,9 @@ class PlaybackService extends ChangeNotifier {
       }
       if (gen != _generation) return;
       if (target != null) await _backend.seek(target);
-      await _backend.setVolume(_state.muted ? 0.0 : _state.volume);
+      await _backend.setVolume(_effectiveBackendVolume);
       await _backend.setRate(targetRate);
+      await _applyAudioFilter();
       if (gen != _generation) return;
       if (autoPlay) await _backend.play();
       if (gen != _generation) return;
@@ -661,10 +697,19 @@ class PlaybackService extends ChangeNotifier {
   Future<void> _trySkipAfterFailure(int gen) async {
     _consecutiveFailures++;
     final n = _queue.state.entries.length;
-    if (_consecutiveFailures >= n) return;
     final current = _queue.state.currentIndex;
+    // 记录本轮自动跳过已经尝试过的条目；循环模式绕回已失败条目时立即停止，
+    // 防止整队都是不支持/损坏文件时无限“下一首”。
+    if (current >= 0) _skipVisited.add(current);
+    if (_consecutiveFailures >= n || _skipVisited.length >= n) {
+      _skipVisited.clear();
+      return;
+    }
     final next = _nextPlayableIndex(auto: true);
-    if (next == null || next == current) return;
+    if (next == null || next == current || _skipVisited.contains(next)) {
+      _skipVisited.clear();
+      return;
+    }
     _queue.restore(_queue.state.copyWith(currentIndex: next));
     await _persistQueue();
     await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -706,6 +751,8 @@ class PlaybackService extends ChangeNotifier {
     final item = _queue.state.current;
     if (item == null || item.type == MediaType.image) return;
     if (!_backendHasItem) {
+      _consecutiveFailures = 0;
+      _skipVisited.clear();
       await _openCurrent(autoPlay: true, auto: true);
       return;
     }
@@ -759,6 +806,7 @@ class PlaybackService extends ChangeNotifier {
     }
     _backendHasItem = false;
     _consecutiveFailures = 0;
+    _skipVisited.clear();
     if (item != null) {
       try {
         await progress.clearResumePoint(item);
@@ -792,6 +840,8 @@ class PlaybackService extends ChangeNotifier {
 
   Future<void> next() async {
     if (_queue.state.isEmpty) return;
+    _consecutiveFailures = 0;
+    _skipVisited.clear();
     await _saveCurrentProgress();
     final cur = _queue.state.currentIndex;
     final n = _nextPlayableIndex(auto: false);
@@ -813,6 +863,8 @@ class PlaybackService extends ChangeNotifier {
       if (!_state.isPlaying) await play();
       return;
     }
+    _consecutiveFailures = 0;
+    _skipVisited.clear();
     await _saveCurrentProgress();
     final cur = _queue.state.currentIndex;
     final prev = _previousPlayableIndex();
@@ -827,8 +879,15 @@ class PlaybackService extends ChangeNotifier {
     await _openCurrent(autoPlay: true, auto: false);
   }
 
-  bool _isPlayable(MediaItem? item) =>
-      item != null && item.type != MediaType.image;
+  bool _hasUnsupportedExtension(MediaItem item) {
+    final ext = extensionFromName(item.fileName);
+    return ext != null && classifyMediaExtension(ext) == null;
+  }
+
+  bool _isPlayable(MediaItem? item) {
+    if (item == null || item.type == MediaType.image) return false;
+    return !_hasUnsupportedExtension(item);
+  }
 
   /// 播放队列允许混入图片等非播放项：初始定位时找最近的音视频项。
   int? _findPlayableNearCurrent() {
@@ -900,16 +959,58 @@ class PlaybackService extends ChangeNotifier {
 
   // ───────────────────────── 音量 / 倍速 / 模式 ─────────────────────────
 
+  /// 最终送入播放引擎的音量：音量百分比 × 全局增益（上限 500）。
+  double get _effectiveBackendVolume {
+    if (_state.muted) return 0.0;
+    return (_state.volume * _gainPercent / 100.0)
+        .clamp(0.0, 500.0)
+        .toDouble();
+  }
+
   Future<void> setVolume(double volume) async {
     final v = volume.clamp(0.0, 100.0).toDouble();
     _setState(_state.copyWith(volume: v));
-    if (_backendHasItem) await _backend.setVolume(_state.muted ? 0.0 : v);
+    if (_backendHasItem) await _backend.setVolume(_effectiveBackendVolume);
   }
 
   Future<void> toggleMute() async {
     final muted = !_state.muted;
     _setState(_state.copyWith(muted: muted));
-    if (_backendHasItem) await _backend.setVolume(muted ? 0.0 : _state.volume);
+    if (_backendHasItem) await _backend.setVolume(_effectiveBackendVolume);
+  }
+
+  Future<void> setGainPercent(int percent) async {
+    final g = clampGainPercent(percent);
+    if (_gainPercent == g) return;
+    _gainPercent = g;
+    _notify();
+    if (_backendHasItem) await _backend.setVolume(_effectiveBackendVolume);
+  }
+
+  Future<void> setEqualizerPreset(EqualizerPreset preset) async {
+    if (equalizerPreset == preset) return;
+    equalizerPreset = preset;
+    _notify();
+    if (_backendHasItem) await _applyAudioFilter();
+  }
+
+  Future<void> setReverbPreset(ReverbPreset preset) async {
+    if (reverbPreset == preset) return;
+    reverbPreset = preset;
+    _notify();
+    if (_backendHasItem) await _applyAudioFilter();
+  }
+
+  Future<void> _applyAudioFilter() async {
+    final chain = buildAudioFilterChain(
+      equalizer: equalizerPreset,
+      reverb: reverbPreset,
+    );
+    try {
+      await _backend.setProperty('af', chain);
+    } catch (_) {
+      // 某些机型/滤镜不可用时不影响播放本体。
+    }
   }
 
   Future<void> setRate(double rate) async {
@@ -1064,6 +1165,7 @@ class PlaybackService extends ChangeNotifier {
     }
     _backendHasItem = false;
     _consecutiveFailures = 0;
+    _skipVisited.clear();
     _queue.clear();
     await _persistQueue();
     _setState(
@@ -1090,6 +1192,7 @@ class PlaybackService extends ChangeNotifier {
 
   Future<void> resetPlaybackProperties() async {
     await _backend.resetPlaybackProperties();
+    await _applyAudioFilter();
     _setState(_state.copyWith(rate: 1.0));
   }
 
@@ -1219,6 +1322,8 @@ class PlaybackService extends ChangeNotifier {
   Future<void> _onCompleted() async {
     if (_processingCompleted) return;
     _processingCompleted = true;
+    _consecutiveFailures = 0;
+    _skipVisited.clear();
     try {
       final item = _queue.state.current;
       if (item == null || !_backendHasItem) return;

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:suona/core/models/app_settings.dart';
+import 'package:suona/core/models/audio_effects.dart';
 import 'package:suona/core/models/playback.dart';
 import 'package:suona/data/settings/json_settings_store.dart';
 
@@ -45,9 +46,12 @@ void main() {
       expect(win.subtitle.delayStep, 0.1);
       expect(win.subtitle.lyricsEnabled, isTrue);
       expect(win.audio.volume, 80);
+      expect(win.audio.gainPercent, 100);
       expect(win.audio.muted, isFalse);
       expect(win.audio.pauseOnHeadphoneUnplug, isTrue);
-      expect(win.audio.resumeOnInterruption, isFalse);
+      expect(win.audio.resumeOnInterruption, isTrue);
+      expect(win.audio.equalizerPreset, EqualizerPreset.off);
+      expect(win.audio.reverbPreset, ReverbPreset.off);
       expect(win.hotkeys.bindings, isEmpty);
       expect(win.hotkeys.globalEnabled, isFalse);
     });
@@ -124,10 +128,13 @@ void main() {
         ),
         audio: d.audio.copyWith(
           volume: 35,
+          gainPercent: 220,
           muted: true,
           pauseOnHeadphoneUnplug: false,
-          resumeOnInterruption: true,
+          resumeOnInterruption: false,
           audioFocusDuck: false,
+          equalizerPreset: EqualizerPreset.rock,
+          reverbPreset: ReverbPreset.hall,
         ),
         hotkeys: d.hotkeys.copyWith(
           bindings: const {'playPause': 'K', 'next': null, 'seekBack5': 'J'},
@@ -162,6 +169,9 @@ void main() {
       expect(restored.video.screenshotDir, r'D:\Shots');
       expect(restored.subtitle.size, SubtitleSize.large);
       expect(restored.audio.volume, 35);
+      expect(restored.audio.gainPercent, 220);
+      expect(restored.audio.equalizerPreset, EqualizerPreset.rock);
+      expect(restored.audio.reverbPreset, ReverbPreset.hall);
       expect(restored.hotkeys.bindings['next'], isNull);
       expect(restored.hotkeys.bindings.containsKey('next'), isTrue);
       expect(restored.hotkeys.bindings['playPause'], 'K');
@@ -213,7 +223,13 @@ void main() {
             'screenshotDir': '  ',
           },
           'subtitle': {'size': 'huge', 'color': 'red', 'delayStep': 0.3},
-          'audio': {'volume': 500, 'muted': 'no'},
+          'audio': {
+            'volume': 500,
+            'gainPercent': 9999,
+            'muted': 'no',
+            'equalizerPreset': 'bogus',
+            'reverbPreset': 42,
+          },
           'hotkeys': {
             'bindings': {'playPause': 'K', 'next': 123, 'stop': null},
             'globalEnabled': 'yes',
@@ -246,7 +262,10 @@ void main() {
         expect(s.subtitle.color, SubtitleColor.white);
         expect(s.subtitle.delayStep, 0.1);
         expect(s.audio.volume, 100);
+        expect(s.audio.gainPercent, kMaxGainPercent);
         expect(s.audio.muted, isFalse);
+        expect(s.audio.equalizerPreset, EqualizerPreset.off);
+        expect(s.audio.reverbPreset, ReverbPreset.off);
         expect(s.hotkeys.bindings, {'playPause': 'K', 'stop': null});
         expect(s.hotkeys.globalEnabled, isFalse);
         expect(s.hotkeys.globalBindings, isEmpty);
@@ -256,10 +275,14 @@ void main() {
     test('clamps numeric ranges on general side panel width', () {
       final s = AppSettings.fromJson({
         'general': {'sidePanelWidth': 9999},
-        'audio': {'volume': -20},
+        'audio': {'volume': -20, 'gainPercent': 1},
       });
       expect(s.general.sidePanelWidth, 420);
       expect(s.audio.volume, 0);
+      expect(s.audio.gainPercent, kMinGainPercent);
+      final d = AppSettings.defaults(isWindows: false);
+      expect(d.audio.copyWith(gainPercent: 5).gainPercent, kMinGainPercent);
+      expect(d.audio.copyWith(gainPercent: 900).gainPercent, kMaxGainPercent);
     });
 
     test('window bounds parsing validates numbers and minimum size', () {

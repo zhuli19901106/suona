@@ -38,8 +38,11 @@ class SuonaAudioHandler extends BaseAudioHandler
       }
       return;
     }
+    final effectiveDuration = s.duration > Duration.zero
+        ? s.duration
+        : (item.duration ?? Duration.zero);
     final signature =
-        '${item.id}|${s.status.name}|${s.duration.inMilliseconds}|${s.rate}|${s.queue.length}|${s.queue.currentIndex}';
+        '${item.id}|${s.status.name}|${effectiveDuration.inMilliseconds}|${s.rate}|${s.queue.length}|${s.queue.currentIndex}|${s.position.inMilliseconds ~/ 500}|${s.buffered.inMilliseconds ~/ 500}';
     if (signature == _lastSignature) return;
     _lastSignature = signature;
 
@@ -47,15 +50,23 @@ class SuonaAudioHandler extends BaseAudioHandler
         .where((e) => e.item.type == MediaType.audio)
         .toList(growable: false);
     final audioIndex = audioEntries.indexWhere((e) => e.item.id == item.id);
-    MediaItem toMedia(core.MediaItem item) => MediaItem(
-      id: item.id,
-      title: item.title,
-      artist: item.artist ?? '未知艺术家',
-      album: item.album ?? '未知专辑',
-      duration: item.duration,
+    MediaItem toMedia(core.MediaItem media, {Duration? durationOverride}) {
+      final d = durationOverride != null && durationOverride > Duration.zero
+          ? durationOverride
+          : media.duration;
+      return MediaItem(
+        id: media.id,
+        title: media.title,
+        artist: media.artist ?? '未知艺术家',
+        album: media.album ?? '未知专辑',
+        duration: d,
+      );
+    }
+
+    queue.add(
+      audioEntries.map((e) => toMedia(e.item)).toList(growable: false),
     );
-    queue.add(audioEntries.map((e) => toMedia(e.item)).toList(growable: false));
-    mediaItem.add(toMedia(item));
+    mediaItem.add(toMedia(item, durationOverride: effectiveDuration));
 
     final processing = switch (s.status) {
       PlaybackStatus.idle ||
@@ -81,7 +92,7 @@ class SuonaAudioHandler extends BaseAudioHandler
         playing: playing,
         updatePosition: s.position,
         bufferedPosition: s.buffered,
-        speed: s.rate,
+        speed: playing ? s.rate : 0.0,
         queueIndex: audioIndex >= 0 ? audioIndex : 0,
       ),
     );

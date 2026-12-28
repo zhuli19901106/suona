@@ -25,6 +25,7 @@ import '../../playback/playback_service.dart';
 import '../image_viewer/image_viewer_page.dart';
 import '../playlists/playlist_name_dialog.dart';
 import '../playlists/playlist_rules.dart';
+import '../settings/audio_controls.dart';
 import '../video_player/subtitle_style.dart';
 import 'media_thumbnail.dart';
 import 'mobile_seek_bar.dart';
@@ -108,6 +109,8 @@ class _MobileShellState extends State<MobileShell> {
   String? _selectedPlaylistId;
   List<PlaylistEntry> _playlistItems = const <PlaylistEntry>[];
   Set<String> _invalidPlaylistUris = <String>{};
+  bool _playlistSelectionMode = false;
+  final Set<String> _selectedPlaylistKeys = <String>{};
 
   PlaybackService get _pb => widget.playback;
 
@@ -882,6 +885,7 @@ class _MobileShellState extends State<MobileShell> {
         builder: (_) => ImageViewerPage(
           items: items,
           initialIndex: initialIndex,
+          edgeSwipeNavigation: true,
           // 图片按需解析（content:// 复制到缓存），不提前扫描/复制整个目录。
           imageResolver: (media) => AndroidBridge.resolveMediaUri(
             uri: media.uri,
@@ -953,6 +957,7 @@ class _MobileShellState extends State<MobileShell> {
             MaterialPageRoute<void>(
               builder: (_) => ImageViewerPage(
                 items: images,
+                edgeSwipeNavigation: true,
                 slideshowIntervalSeconds:
                     widget.settings.settings.list.slideshowIntervalSeconds,
                 slideshowTransition:
@@ -1001,6 +1006,8 @@ class _MobileShellState extends State<MobileShell> {
       _selectedPlaylistId = null;
       _playlistItems = const <PlaylistEntry>[];
       _invalidPlaylistUris = <String>{};
+      _playlistSelectionMode = false;
+      _selectedPlaylistKeys.clear();
       return;
     }
     _playlistItems = _playlistRepo.items(id);
@@ -1008,6 +1015,8 @@ class _MobileShellState extends State<MobileShell> {
       for (final e in _playlistItems)
         if (_isMissingLocal(e.uri)) e.uri,
     };
+    final keys = _playlistItems.map((e) => e.mediaKey).toSet();
+    _selectedPlaylistKeys.removeWhere((k) => !keys.contains(k));
   }
 
   static bool _isMissingLocal(String uri) {
@@ -1017,6 +1026,75 @@ class _MobileShellState extends State<MobileShell> {
 
   void _playlistsChanged() {
     setState(_reloadPlaylists);
+  }
+
+  void _exitPlaylistSelection() {
+    if (!_playlistSelectionMode && _selectedPlaylistKeys.isEmpty) return;
+    setState(() {
+      _playlistSelectionMode = false;
+      _selectedPlaylistKeys.clear();
+    });
+  }
+
+  void _enterPlaylistSelection(String key) {
+    setState(() {
+      _playlistSelectionMode = true;
+      _selectedPlaylistKeys.add(key);
+    });
+  }
+
+  void _togglePlaylistSelection(String key) {
+    setState(() {
+      if (!_selectedPlaylistKeys.add(key)) {
+        _selectedPlaylistKeys.remove(key);
+      }
+    });
+  }
+
+  void _toggleSelectAllPlaylist(Iterable<String> visibleKeys) {
+    final keys = visibleKeys.toSet();
+    if (keys.isEmpty) return;
+    setState(() {
+      if (_selectedPlaylistKeys.containsAll(keys)) {
+        _selectedPlaylistKeys.removeAll(keys);
+      } else {
+        _selectedPlaylistKeys.addAll(keys);
+      }
+    });
+  }
+
+  Future<void> _confirmRemoveSelectedPlaylist(PlaylistSummary pl) async {
+    final n = _selectedPlaylistKeys.length;
+    if (n == 0) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('从「${pl.name}」移除 $n 项？'),
+        content: const Text('仅从播放列表移除这些条目，不会删除设备里的本地文件。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('移除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final keys = Set<String>.of(_selectedPlaylistKeys);
+    final removed = _playlistRepo.removeWhere(
+      pl.id,
+      (e) => keys.contains(e.mediaKey),
+    );
+    setState(() {
+      _playlistSelectionMode = false;
+      _selectedPlaylistKeys.clear();
+      _reloadPlaylists();
+    });
+    _toast('已从列表移除 $removed 项（未删除本地文件）');
   }
 
   Future<String?> _promptPlaylistName({
@@ -1040,6 +1118,8 @@ class _MobileShellState extends State<MobileShell> {
       final id = _playlistRepo.create(name);
       setState(() {
         _selectedPlaylistId = id;
+        _playlistSelectionMode = false;
+        _selectedPlaylistKeys.clear();
         _reloadPlaylists();
       });
     } on PlaylistException catch (e) {
@@ -1179,6 +1259,8 @@ class _MobileShellState extends State<MobileShell> {
       _resetSearchForNavigation();
       setState(() {
         _selectedPlaylistId = summary.id;
+        _playlistSelectionMode = false;
+        _selectedPlaylistKeys.clear();
         _reloadPlaylists();
       });
       _toast('已保存为播放列表「${summary.name}」');
@@ -1222,6 +1304,7 @@ class _MobileShellState extends State<MobileShell> {
         builder: (_) => ImageViewerPage(
           items: images,
           initialIndex: initialIndex,
+          edgeSwipeNavigation: true,
           imageResolver: (media) => AndroidBridge.resolveMediaUri(
             uri: media.uri,
             name: media.fileName,
@@ -1312,8 +1395,8 @@ class _MobileShellState extends State<MobileShell> {
       if (picked.isEmpty) return;
       final items = <MediaItem>[];
       for (final f in picked) {
-        final detected = classifyMediaName(f.name) ?? type;
-        if (detected != type) continue;
+        final ext = extensionFromName(f.name);
+        if (ext != null && classifyMediaExtension(ext) != type) continue;
         final safUri = f is AndroidPlatformFile
             ? f.safHandle?.uri.toString()
             : null;
@@ -1323,7 +1406,7 @@ class _MobileShellState extends State<MobileShell> {
           MediaItem.fromSource(
             source,
             id: mediaKeyForUri(safUri ?? source),
-            type: detected,
+            type: type,
             title: titleFromFileName(f.name),
             sizeBytes: f.lengthSync(),
           ),
@@ -1370,6 +1453,7 @@ class _MobileShellState extends State<MobileShell> {
           MaterialPageRoute<void>(
             builder: (_) => ImageViewerPage(
               items: localItems,
+              edgeSwipeNavigation: true,
               slideshowIntervalSeconds:
                   widget.settings.settings.list.slideshowIntervalSeconds,
               slideshowTransition:
@@ -1798,6 +1882,8 @@ class _MobileShellState extends State<MobileShell> {
                           _resetSearchForNavigation();
                           setState(() {
                             _selectedPlaylistId = pl.id;
+                            _playlistSelectionMode = false;
+                            _selectedPlaylistKeys.clear();
                             _refreshPlaylistDetail();
                           });
                         },
@@ -1871,6 +1957,12 @@ class _MobileShellState extends State<MobileShell> {
         .where((e) => _invalidPlaylistUris.contains(e.uri))
         .length;
     final queueCount = _pb.state.queue.entries.length;
+    final selecting = _playlistSelectionMode;
+    final selectedCount = _selectedPlaylistKeys.length;
+    final visibleKeys = entries.map((x) => x.entry.mediaKey);
+    final allVisibleSelected = items.isNotEmpty &&
+        _selectedPlaylistKeys.containsAll(items.map((e) => e.mediaKey));
+    final selectionKeys = visibleKeys.toList(growable: false);
     return Column(
       children: [
         Padding(
@@ -1878,22 +1970,29 @@ class _MobileShellState extends State<MobileShell> {
           child: Row(
             children: [
               IconButton(
-                tooltip: '返回播放列表',
-                onPressed: () {
-                  _resetSearchForNavigation();
-                  setState(() {
-                    _selectedPlaylistId = null;
-                    _refreshPlaylistDetail();
-                  });
-                },
-                icon: Icon(Icons.arrow_back_rounded, color: c.textSecondary),
+                tooltip: selecting ? '退出多选' : '返回播放列表',
+                onPressed: selecting
+                    ? _exitPlaylistSelection
+                    : () {
+                        _resetSearchForNavigation();
+                        setState(() {
+                          _selectedPlaylistId = null;
+                          _playlistSelectionMode = false;
+                          _selectedPlaylistKeys.clear();
+                          _refreshPlaylistDetail();
+                        });
+                      },
+                icon: Icon(
+                  selecting ? Icons.close_rounded : Icons.arrow_back_rounded,
+                  color: c.textSecondary,
+                ),
               ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      pl.name,
+                      selecting ? '已选 $selectedCount 项' : pl.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1903,59 +2002,99 @@ class _MobileShellState extends State<MobileShell> {
                       ),
                     ),
                     Text(
-                      '${searching ? '${items.length}/${allItems.length}' : '${items.length}'} 项${pl.totalDurationMs > 0 ? ' · ${formatDuration(Duration(milliseconds: pl.totalDurationMs))}' : ''}',
+                      selecting
+                          ? '点条目勾选 · 仅从列表移除，不删本地文件'
+                          : '${searching ? '${items.length}/${allItems.length}' : '${items.length}'} 项${pl.totalDurationMs > 0 ? ' · ${formatDuration(Duration(milliseconds: pl.totalDurationMs))}' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: c.textTertiary, fontSize: 12),
                     ),
                   ],
                 ),
               ),
-              PopupMenuButton<String>(
-                tooltip: '排序 / 乱序',
-                icon: Icon(
-                  Icons.sort_rounded,
-                  size: 21,
-                  color: c.textSecondary,
+              if (selecting) ...[
+                IconButton(
+                  tooltip: allVisibleSelected ? '取消全选' : '全选',
+                  onPressed: selectionKeys.isEmpty
+                      ? null
+                      : () => _toggleSelectAllPlaylist(selectionKeys),
+                  icon: Icon(
+                    allVisibleSelected
+                        ? Icons.deselect_rounded
+                        : Icons.select_all_rounded,
+                    color: c.textSecondary,
+                  ),
                 ),
-                color: c.surfaceElevated,
-                onSelected: (v) => _handlePlaylistSortMenu(pl, v),
-                itemBuilder: (_) => _playlistSortMenuEntries(),
-              ),
-              PopupMenuButton<String>(
-                tooltip: '更多操作',
-                icon: Icon(
-                  Icons.more_vert_rounded,
-                  size: 20,
-                  color: c.textSecondary,
+                IconButton(
+                  tooltip: '从列表移除选中项',
+                  onPressed: selectedCount == 0
+                      ? null
+                      : () => _confirmRemoveSelectedPlaylist(pl),
+                  icon: Icon(
+                    Icons.delete_outline_rounded,
+                    color: selectedCount == 0 ? c.textTertiary : c.danger,
+                  ),
                 ),
-                color: c.surfaceElevated,
-                onSelected: (v) {
-                  switch (v) {
-                    case 'rename':
-                      _renamePlaylist(pl);
-                    case 'clear':
-                      _clearPlaylist(pl);
-                    case 'delete':
-                      _deletePlaylist(pl);
-                  }
-                },
-                itemBuilder: (_) => const <PopupMenuEntry<String>>[
-                  PopupMenuItem<String>(
-                    value: 'rename',
-                    height: 38,
-                    child: Text('重命名'),
+              ] else ...[
+                IconButton(
+                  tooltip: '多选',
+                  onPressed: allItems.isEmpty
+                      ? null
+                      : () => setState(() => _playlistSelectionMode = true),
+                  icon: Icon(
+                    Icons.checklist_rounded,
+                    size: 21,
+                    color: allItems.isEmpty ? c.textTertiary : c.textSecondary,
                   ),
-                  PopupMenuItem<String>(
-                    value: 'clear',
-                    height: 38,
-                    child: Text('清空列表'),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: '排序 / 乱序',
+                  icon: Icon(
+                    Icons.sort_rounded,
+                    size: 21,
+                    color: c.textSecondary,
                   ),
-                  PopupMenuItem<String>(
-                    value: 'delete',
-                    height: 38,
-                    child: Text('删除播放列表'),
+                  color: c.surfaceElevated,
+                  onSelected: (v) => _handlePlaylistSortMenu(pl, v),
+                  itemBuilder: (_) => _playlistSortMenuEntries(),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: '更多操作',
+                  icon: Icon(
+                    Icons.more_vert_rounded,
+                    size: 20,
+                    color: c.textSecondary,
                   ),
-                ],
-              ),
+                  color: c.surfaceElevated,
+                  onSelected: (v) {
+                    switch (v) {
+                      case 'rename':
+                        _renamePlaylist(pl);
+                      case 'clear':
+                        _clearPlaylist(pl);
+                      case 'delete':
+                        _deletePlaylist(pl);
+                    }
+                  },
+                  itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                    PopupMenuItem<String>(
+                      value: 'rename',
+                      height: 38,
+                      child: Text('重命名'),
+                    ),
+                    PopupMenuItem<String>(
+                      value: 'clear',
+                      height: 38,
+                      child: Text('清空列表'),
+                    ),
+                    PopupMenuItem<String>(
+                      value: 'delete',
+                      height: 38,
+                      child: Text('删除播放列表'),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -2108,31 +2247,41 @@ class _MobileShellState extends State<MobileShell> {
                         _pb.state.current?.id == e.mediaKey &&
                         _pb.state.status != PlaybackStatus.idle &&
                         _pb.state.status != PlaybackStatus.stopped;
+                    final selected = _selectedPlaylistKeys.contains(e.mediaKey);
                     return _listRow(
                       c,
                       ListTile(
-                        tileColor: current
-                            ? c.accentContainer.withValues(alpha: 0.35)
-                            : null,
-                        leading: Container(
-                          width: 42,
-                          height: 42,
-                          decoration: BoxDecoration(
-                            color: current
-                                ? c.accentContainer
-                                : c.surfaceVariant,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          alignment: Alignment.center,
-                          child: Icon(
-                            e.type == MediaType.video
-                                ? Icons.movie_rounded
-                                : (e.type == MediaType.image
-                                      ? Icons.photo_rounded
-                                      : Icons.music_note_rounded),
-                            color: current ? c.accent : c.textSecondary,
-                          ),
-                        ),
+                        tileColor: selected
+                            ? c.accentContainer.withValues(alpha: 0.55)
+                            : (current
+                                  ? c.accentContainer.withValues(alpha: 0.35)
+                                  : null),
+                        leading: selecting
+                            ? Icon(
+                                selected
+                                    ? Icons.check_circle_rounded
+                                    : Icons.radio_button_unchecked_rounded,
+                                color: selected ? c.accent : c.textTertiary,
+                              )
+                            : Container(
+                                width: 42,
+                                height: 42,
+                                decoration: BoxDecoration(
+                                  color: current
+                                      ? c.accentContainer
+                                      : c.surfaceVariant,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                alignment: Alignment.center,
+                                child: Icon(
+                                  e.type == MediaType.video
+                                      ? Icons.movie_rounded
+                                      : (e.type == MediaType.image
+                                            ? Icons.photo_rounded
+                                            : Icons.music_note_rounded),
+                                  color: current ? c.accent : c.textSecondary,
+                                ),
+                              ),
                         title: Text(
                           e.title,
                           maxLines: 1,
@@ -2140,9 +2289,11 @@ class _MobileShellState extends State<MobileShell> {
                           style: TextStyle(
                             color: invalid
                                 ? c.textTertiary
-                                : (current ? c.accent : c.textPrimary),
+                                : (selected || current
+                                      ? c.accent
+                                      : c.textPrimary),
                             fontSize: 15,
-                            fontWeight: current
+                            fontWeight: selected || current
                                 ? FontWeight.w600
                                 : FontWeight.w400,
                             decoration: invalid
@@ -2162,37 +2313,52 @@ class _MobileShellState extends State<MobileShell> {
                             fontSize: 12,
                           ),
                         ),
-                        trailing: IconButton(
-                          tooltip: '从列表移除',
-                          onPressed: () {
-                            _playlistRepo.removeAt(pl.id, originalIndex);
-                            _playlistsChanged();
-                          },
-                          icon: Icon(
-                            Icons.close_rounded,
-                            size: 20,
-                            color: c.textTertiary,
-                          ),
-                        ),
-                        onTap: invalid
+                        trailing: selecting
                             ? null
-                            : () {
-                                if (e.type == MediaType.image) {
-                                  unawaited(
-                                    _openPlaylistImages(_playlistItems, e),
-                                  );
-                                  return;
-                                }
-                                final originalIndex = _playlistItems.indexWhere(
-                                  (x) => x.mediaKey == e.mediaKey,
-                                );
-                                _playPlaylist(
-                                  pl,
-                                  startIndex: originalIndex < 0
-                                      ? 0
-                                      : originalIndex,
-                                );
-                              },
+                            : IconButton(
+                                tooltip: '从列表移除',
+                                onPressed: () {
+                                  _playlistRepo.removeAt(pl.id, originalIndex);
+                                  _playlistsChanged();
+                                },
+                                icon: Icon(
+                                  Icons.close_rounded,
+                                  size: 20,
+                                  color: c.textTertiary,
+                                ),
+                              ),
+                        onLongPress: () {
+                          if (selecting) {
+                            _togglePlaylistSelection(e.mediaKey);
+                          } else {
+                            _enterPlaylistSelection(e.mediaKey);
+                          }
+                        },
+                        onTap: selecting
+                            ? () => _togglePlaylistSelection(e.mediaKey)
+                            : (invalid
+                                  ? null
+                                  : () {
+                                      if (e.type == MediaType.image) {
+                                        unawaited(
+                                          _openPlaylistImages(
+                                            _playlistItems,
+                                            e,
+                                          ),
+                                        );
+                                        return;
+                                      }
+                                      final originalIndex = _playlistItems
+                                          .indexWhere(
+                                            (x) => x.mediaKey == e.mediaKey,
+                                          );
+                                      _playPlaylist(
+                                        pl,
+                                        startIndex: originalIndex < 0
+                                            ? 0
+                                            : originalIndex,
+                                      );
+                                    }),
                       ),
                     );
                   },
@@ -2506,9 +2672,7 @@ class _MobileShellState extends State<MobileShell> {
 
   Widget _folderTile(SuonaColors c, MediaType type, MediaFolder folder) {
     final path = folder.path.trim();
-    final subtitle = path.isEmpty
-        ? '${folder.count} 项'
-        : '$path · ${folder.count} 项';
+    // 目录数量固定在右侧独立显示，长路径/长目录名只截断中间文字，不再把“N 项”挤掉。
     return ListTile(
       leading: Container(
         width: 42,
@@ -2526,13 +2690,37 @@ class _MobileShellState extends State<MobileShell> {
         overflow: TextOverflow.ellipsis,
         style: TextStyle(color: c.textPrimary, fontSize: 15),
       ),
-      subtitle: Text(
-        subtitle,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: c.textTertiary, fontSize: 12),
+      subtitle: path.isEmpty
+          ? null
+          : Text(
+              path,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: c.textTertiary, fontSize: 12),
+            ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: c.surfaceVariant,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              '${folder.count} 项',
+              style: TextStyle(
+                color: c.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          const SizedBox(width: 2),
+          Icon(Icons.chevron_right_rounded, color: c.textTertiary),
+        ],
       ),
-      trailing: Icon(Icons.chevron_right_rounded, color: c.textTertiary),
       onTap: () => _openLibraryFolder(type, folder),
     );
   }
@@ -2958,7 +3146,9 @@ class _MobileShellState extends State<MobileShell> {
               duration: totalDuration,
               color: c.accent,
               trackColor: c.surfaceVariant,
-              height: 20,
+              height: 26,
+              trackHeight: 4,
+              thumbRadius: 6.5,
               onSeek: (target) => unawaited(_pb.seek(target)),
             ),
             SafeArea(
@@ -3067,6 +3257,49 @@ class MobilePlayerPage extends StatelessWidget {
   final PlaybackService playback;
   final SettingsController settings;
 
+  void _openQueue(BuildContext context) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => MobileQueuePage(playback: playback),
+      ),
+    );
+  }
+
+  Widget _quickAction(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    required SuonaColors c,
+  }) {
+    return Material(
+      color: c.surfaceVariant,
+      borderRadius: BorderRadius.circular(22),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(22),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 17, color: c.accent),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  color: c.textPrimary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -3099,11 +3332,7 @@ class MobilePlayerPage extends StatelessWidget {
             actions: [
               IconButton(
                 tooltip: '当前播放队列',
-                onPressed: () => Navigator.of(context).push<void>(
-                  MaterialPageRoute<void>(
-                    builder: (_) => MobileQueuePage(playback: playback),
-                  ),
-                ),
+                onPressed: () => _openQueue(context),
                 icon: Icon(
                   Icons.queue_music_rounded,
                   color: isVideo ? Colors.white70 : c.textSecondary,
@@ -3188,58 +3417,106 @@ class MobilePlayerPage extends StatelessWidget {
     final album = item.album?.trim();
     final subtitle =
         '${artist?.isNotEmpty == true ? artist : '未知艺术家'} - ${album?.isNotEmpty == true ? album : '未知专辑'}';
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
-      child: Column(
-        children: [
-          const Spacer(flex: 2),
-          Container(
-            width: 220,
-            height: 220,
-            decoration: BoxDecoration(
-              color: c.surfaceVariant,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: c.border),
-              boxShadow: const <BoxShadow>[
-                BoxShadow(
-                  color: Color(0x22000000),
-                  blurRadius: 20,
-                  offset: Offset(0, 10),
+    final gain = settings.settings.audio.gainPercent;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxHeight < 430;
+        final hideArt = constraints.maxHeight < 340;
+        final artSize = (constraints.maxHeight * 0.28)
+            .clamp(120.0, 220.0)
+            .toDouble();
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            children: [
+              Spacer(flex: compact ? 1 : 2),
+              if (!hideArt) ...[
+                Container(
+                  width: artSize,
+                  height: artSize,
+                  decoration: BoxDecoration(
+                    color: c.surfaceVariant,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: c.border),
+                    boxShadow: const <BoxShadow>[
+                      BoxShadow(
+                        color: Color(0x22000000),
+                        blurRadius: 20,
+                        offset: Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  alignment: Alignment.center,
+                  child: Image.asset(
+                    'assets/branding/suona_glyph_512.png',
+                    width: artSize * 0.52,
+                    height: artSize * 0.52,
+                  ),
                 ),
+                SizedBox(height: compact ? 12 : 24),
               ],
-            ),
-            alignment: Alignment.center,
-            child: Image.asset(
-              'assets/branding/suona_glyph_512.png',
-              width: 116,
-              height: 116,
-            ),
+              Text(
+                item.title,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: c.textPrimary,
+                  fontSize: compact ? 19 : 22,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: c.textSecondary, fontSize: 14),
+              ),
+              Spacer(flex: compact ? 1 : 2),
+              // 中屏操作区：大拇指单手可达，播放列表 / 增益 / 音效都可直接点开。
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  _quickAction(
+                    context,
+                    icon: Icons.queue_music_rounded,
+                    label: '播放列表',
+                    c: c,
+                    onTap: () => _openQueue(context),
+                  ),
+                  _quickAction(
+                    context,
+                    icon: Icons.graphic_eq_rounded,
+                    label: '增益 $gain%',
+                    c: c,
+                    onTap: () => showGainSheet(
+                      context,
+                      playback: playback,
+                      settings: settings,
+                    ),
+                  ),
+                  _quickAction(
+                    context,
+                    icon: Icons.auto_awesome_rounded,
+                    label: '音效',
+                    c: c,
+                    onTap: () => showAudioEffectsSheet(
+                      context,
+                      playback: playback,
+                      settings: settings,
+                    ),
+                  ),
+                ],
+              ),
+              const Spacer(flex: 1),
+            ],
           ),
-          const SizedBox(height: 26),
-          Text(
-            item.title,
-            maxLines: 2,
-            textAlign: TextAlign.center,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: c.textPrimary,
-              fontSize: 22,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            subtitle,
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: c.textSecondary, fontSize: 14),
-          ),
-          const Spacer(flex: 2),
-          Text('暂无歌词', style: TextStyle(color: c.textTertiary, fontSize: 14)),
-          const Spacer(flex: 2),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -3367,7 +3644,6 @@ class MobilePlayerPage extends StatelessWidget {
             ],
           ),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
               PopupMenuButton<PlayMode>(
                 tooltip: '播放模式',
@@ -3443,6 +3719,37 @@ class MobilePlayerPage extends StatelessWidget {
                     ),
                   ),
                 ),
+              ),
+              const Spacer(),
+              Tooltip(
+                message: '全局音量增益',
+                child: TextButton.icon(
+                  onPressed: () => showGainSheet(
+                    context,
+                    playback: playback,
+                    settings: settings,
+                  ),
+                  icon: Icon(Icons.graphic_eq_rounded, size: 17, color: sub),
+                  label: Text(
+                    '${settings.settings.audio.gainPercent}%',
+                    style: TextStyle(
+                      color: sub,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 40),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '播放列表',
+                onPressed: () => _openQueue(context),
+                iconSize: 24,
+                icon: Icon(Icons.queue_music_rounded, color: fg),
               ),
             ],
           ),

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/scheduler.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart' as mkv;
 
@@ -141,7 +142,9 @@ class MediaKitBackend implements PlaybackBackend {
     final p = mk.Player(
       configuration: const mk.PlayerConfiguration(
         title: 'Suona',
-        pitch: true,
+        // 不使用 media_kit 的独立音高变换（它会占用 mpv 的 `af` 滤镜链），
+        // 倍速改由 mpv 的 speed + 默认音高校正处理，把 `af` 留给均衡器/混响。
+        pitch: false,
         logLevel: mk.MPVLogLevel.info,
       ),
     );
@@ -270,6 +273,10 @@ class MediaKitBackend implements PlaybackBackend {
     // 清空上一次可能残留的轨道/错误状态。
     _tracks = null;
     _selectedTrack = null;
+    // 允许 100% 音量叠加到 500% 全局增益。
+    try {
+      await setProperty('volume-max', '500');
+    } catch (_) {}
     await p.open(mk.Media(uri), play: false);
 
     final sw = Stopwatch()..start();
@@ -303,7 +310,7 @@ class MediaKitBackend implements PlaybackBackend {
 
   @override
   Future<void> setVolume(double volume) =>
-      player.setVolume(volume.clamp(0.0, 100.0).toDouble());
+      player.setVolume(volume.clamp(0.0, 500.0).toDouble());
 
   @override
   Future<void> setRate(double rate) =>
@@ -432,6 +439,11 @@ class MediaKitBackend implements PlaybackBackend {
       ),
     );
     _videoHwAccel = hardwareAcceleration;
+    // VideoController 的初始化会等待 Flutter 的下一帧回调；窗口失焦且无重绘时
+    // 主动请求一帧，避免切歌 / 打开视频时卡在播放器初始化。
+    try {
+      SchedulerBinding.instance.scheduleFrame();
+    } catch (_) {}
   }
 
   @override

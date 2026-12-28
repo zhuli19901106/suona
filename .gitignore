@@ -34,6 +34,20 @@ migrate_working_dir/
 /dist/
 /coverage/
 
+# 编译产物 / 二进制文件（避免误提交到仓库）
+*.apk
+*.aab
+*.exe
+*.dll
+*.so
+*.dylib
+*.msi
+*.pdb
+*.obj
+*.o
+*.lib
+*.exp
+
 # Symbolication related
 app.*.symbols
 

@@ -134,14 +134,14 @@
    - 安装到 `{localappdata}\Programs\Suona` 或 `{pf}`（个人用选 `{localappdata}\Programs\Suona` 免管理员权限；文件关联写 HKCU 也无需管理员）；开始菜单快捷方式 Suona、可选桌面快捷方式；卸载器。
    - 文件关联（HKCU，见模块 10 2.1）；卸载时移除自身注册的 ProgID/OpenWith/Applications/Capabilities 值。
    - 压缩 lzma2；附带 `THIRD_PARTY_NOTICES.md`/许可文本；版本信息（FileVersion/ProductName=Suona）。
-   - 安装包命名 `Suona-Setup-0.1.0-x64.exe`；输出 `dist/windows/`。
+   - 安装包命名 `Suona-Setup-0.1.1-x64.exe`；输出 `dist/windows/`。
 4. 验证：在干净用户环境/另一台机器（或新建 Windows 用户）安装 → 启动 → 关联/托盘/卸载。
 
 ### 4.3 Android 打包
 
 1. 自适应图标：前景/背景/单色图层（`mipmap-anydpi-v26` + 各 density PNG，脚本生成）。
 2. `key.properties` 保存在仓库外（加入 `.gitignore`）；`android/app/build.gradle` release signingConfig。
-3. `flutter build apk --release --split-per-abi`（主产物 `app-arm64-v8a-release.apk`，可选 `armeabi-v7a`）；产物重命名 `Suona-0.1.0-arm64-v8a.apk`。
+3. `flutter build apk --release --split-per-abi`（主产物 `app-arm64-v8a-release.apk`，可选 `armeabi-v7a`）；产物重命名 `Suona-0.1.1-arm64-v8a.apk` 并放到 `dist/android/`。
 4. 检查：
    - `apkanalyzer manifest permissions <apk>` 输出中**无 `android.permission.INTERNET`**（可写 `scripts/check-release-apk.ps1` 调 `aapt2 dump permissions` 或 `apkanalyzer`；无工具时用 `unzip`+`aapt` 流程记录在脚本里）。
    - 自适应图标/应用名/启动背景/版本号正确；`android:debuggable=false`。

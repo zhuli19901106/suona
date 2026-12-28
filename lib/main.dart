@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show Rect;
 
@@ -14,6 +15,7 @@ import 'platform/android/android_bridge.dart';
 import 'platform/desktop/desktop_window_service.dart';
 import 'platform/desktop/single_instance.dart';
 import 'playback/audio_handler.dart';
+import 'playback/call_interruption_watcher.dart';
 import 'playback/playback_backend.dart';
 import 'playback/playback_service.dart';
 
@@ -101,6 +103,9 @@ Future<void> main(List<String> args) async {
         : null,
   );
   await playback.setVolume(s.audio.volume);
+  await playback.setGainPercent(s.audio.gainPercent);
+  await playback.setEqualizerPreset(s.audio.equalizerPreset);
+  await playback.setReverbPreset(s.audio.reverbPreset);
   if (s.audio.muted) await playback.toggleMute();
   await playback.init();
   if (playback.state.queue.isEmpty &&
@@ -113,18 +118,16 @@ Future<void> main(List<String> args) async {
     try {
       final session = await AudioSession.instance;
       await session.configure(const AudioSessionConfiguration.music());
-      var pausedByInterruption = false;
+      final callWatcher = CallInterruptionWatcher(
+        playback: playback,
+        shouldResume: () => settings.settings.audio.resumeOnInterruption,
+        readAudioMode: AndroidBridge.getAudioMode,
+      );
+      callWatcher.start();
+      // 音频焦点打断（来电、其他应用播放/会议）统一交给 watcher 处理：
+      // 打断时暂停，结束后若之前是播放状态且开关开启则自动恢复。
       session.interruptionEventStream.listen((event) {
-        if (event.begin) {
-          if (playback.state.isPlaying) {
-            pausedByInterruption = true;
-            playback.pause();
-          }
-        } else if (pausedByInterruption) {
-          // 打断结束：仅当播放是被本次打断暂停、且用户开启“打断结束后恢复播放”时才自动继续。
-          pausedByInterruption = false;
-          if (settings.settings.audio.resumeOnInterruption) playback.play();
-        }
+        unawaited(callWatcher.onFocusInterruption(event.begin));
       });
       session.becomingNoisyEventStream.listen((_) {
         if (settings.settings.audio.pauseOnHeadphoneUnplug) playback.pause();

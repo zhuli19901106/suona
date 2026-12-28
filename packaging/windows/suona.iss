@@ -6,7 +6,7 @@
 ;       不强制修改用户的默认应用；设置页可打开 Windows 默认应用设置让用户自行选择。
 
 #define MyAppName "Suona"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.1.1"
 #define MyAppPublisher "Suona"
 #define MyAppExeName "suona.exe"
 #define BuildDir "..\..\build\windows\x64\runner\Release"
@@ -25,6 +25,11 @@ OutputBaseFilename=Suona-Setup-{#MyAppVersion}-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoProductVersion={#MyAppVersion}
+VersionInfoProductTextVersion={#MyAppVersion}
+VersionInfoProductName=Suona
+VersionInfoDescription=Suona 安装程序
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#MyAppExeName}
