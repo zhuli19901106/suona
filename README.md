@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-2BD483?style=flat-square" alt="Windows" />
   <img src="https://img.shields.io/badge/Android-arm64--v8a-2BD483?style=flat-square" alt="Android" />
   <img src="https://img.shields.io/badge/Flutter-3.50-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter" />
-  <img src="https://img.shields.io/badge/version-0.1.0-151A18?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-0.1.1-151A18?style=flat-square" alt="Version" />
 </p>
 
 ---
@@ -50,19 +50,19 @@ Suona 是一款本地多媒体播放器：既能播放视频和音乐，也能�
 
 ## 安装
 
-当前版本：**0.1.0**
+当前版本：**0.1.1**
 
 | 平台 | 安装包 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 x64 | `Suona-Setup-0.1.0-x64.exe` | 运行安装向导，可选创建桌面快捷方式 |
-| Android / HarmonyOS | `app-arm64-v8a-release.apk` | 适用于大多数现代手机，推荐安装 |
+| Windows 10/11 x64 | `Suona-Setup-0.1.1-x64.exe` | 运行安装向导，可选创建桌面快捷方式 |
+| Android / HarmonyOS | `Suona-0.1.1-arm64-v8a.apk` | 适用于大多数现代手机，推荐安装 |
 
 安装包生成位置：
 
-- Windows：`dist\windows\`
-- Android：`build\app\outputs\flutter-apk\`
+- Windows：`dist\windows\Suona-Setup-0.1.1-x64.exe`
+- Android：`dist\android\Suona-0.1.1-arm64-v8a.apk`
 
-> 其他 Android 架构可使用 `app-armeabi-v7a-release.apk`（32 位设备）或 `app-x86_64-release.apk`（模拟器 / x86_64 设备）。
+> 其他 Android 架构可用 `flutter build apk --release --split-per-abi` 生成 `app-armeabi-v7a-release.apk`（32 位设备）或 `app-x86_64-release.apk`（模拟器 / x86_64 设备），再按同样方式重命名为 `Suona-0.1.1-<架构>.apk`。
 
 ## 平台支持
 
@@ -114,14 +114,16 @@ ISCC.exe packaging\windows\suona.iss
 ### Android
 
 ```powershell
-flutter build apk --release --split-per-abi
+flutter build apk --release --target-platform android-arm64
+New-Item -ItemType Directory -Force dist\android | Out-Null
+Copy-Item build\app\outputs\flutter-apk\app-release.apk dist\android\Suona-0.1.1-arm64-v8a.apk
 ```
 
 | APK | 适用设备 |
 | --- | --- |
-| `app-arm64-v8a-release.apk` | 现代 Android / HarmonyOS 手机（推荐） |
-| `app-armeabi-v7a-release.apk` | 32 位 Android 设备 |
-| `app-x86_64-release.apk` | 模拟器或 x86_64 设备 |
+| `dist\android\Suona-0.1.1-arm64-v8a.apk` | 现代 Android / HarmonyOS 手机（推荐） |
+
+如需其他架构，可用 `flutter build apk --release --split-per-abi` 生成 `app-armeabi-v7a-release.apk`、`app-x86_64-release.apk`，再重命名为带版本号的 `Suona-0.1.1-<架构>.apk`。
 
 ### 项目结构
 

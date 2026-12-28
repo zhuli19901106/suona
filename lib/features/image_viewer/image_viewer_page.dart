@@ -40,6 +40,7 @@ class ImageViewerPage extends StatefulWidget {
     this.slideshowIntervalSeconds = 3,
     this.slideshowTransition = SlideshowTransition.fade,
     this.imageResolver,
+    this.edgeSwipeNavigation = false,
   });
 
   final List<MediaItem> items;
@@ -47,6 +48,10 @@ class ImageViewerPage extends StatefulWidget {
 
   /// 移动端把 `content://` 图片解析为本地可读路径（按需复制缓存）；桌面端为 null。
   final Future<String?> Function(MediaItem item)? imageResolver;
+
+  /// 手机端手势：在图片边缘继续向外水平滑动时切换上一张/下一张。
+  /// 图片适应屏幕时任意方向水平滑动都可切换；放大后先平移图片，滑到边缘后再继续滑动才切换。
+  final bool edgeSwipeNavigation;
 
   /// 幻灯片切换间隔（1–10 秒）与切换动画效果（无 / 淡入淡出）。
   final int slideshowIntervalSeconds;
@@ -110,6 +115,11 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   int _activePointers = 0;
   Offset? _tapDownPos;
   bool _tapMoved = false;
+  // 边缘继续滑动切图：累计被边界钳制的水平/竖直位移，避免斜向拖动误触发。
+  static const double _edgeSwipeTriggerDistance = 64.0;
+  double _edgeSwipeDx = 0;
+  double _edgeSwipeDy = 0;
+  bool _edgeSwipeConsumed = false;
   String? _resolvedLocalPath;
   final Map<String, String> _localOverrides = <String, String>{};
 
@@ -606,6 +616,35 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     _load();
   }
 
+  /// 单指拖动：先正常平移图片，超出图片边界的部分作为“继续向外滑动”的累计量，
+  /// 达到阈值后切换上一张/下一张（仅在启用 edgeSwipeNavigation 的手机端生效）。
+  void _panWithEdgeSwipe(ViewerTransformController ctrl, Offset delta) {
+    final raw = ctrl.offset + delta;
+    final clamped = ctrl.clampOffset(raw);
+    final excess = raw - clamped;
+    ctrl.panBy(delta);
+    if (!widget.edgeSwipeNavigation || _edgeSwipeConsumed) return;
+    if (excess.dx.abs() < 0.01) {
+      _edgeSwipeDx = 0;
+      _edgeSwipeDy = 0;
+      return;
+    }
+    if (_edgeSwipeDx != 0 && (_edgeSwipeDx > 0) != (excess.dx > 0)) {
+      _edgeSwipeDx = 0;
+      _edgeSwipeDy = 0;
+    }
+    _edgeSwipeDx += excess.dx;
+    _edgeSwipeDy += excess.dy;
+    if (_edgeSwipeDx.abs() < _edgeSwipeTriggerDistance) return;
+    // 主要是竖直方向拖动时不切图，避免在边缘上下拖动误触发。
+    if (_edgeSwipeDx.abs() < _edgeSwipeDy.abs() * 1.25) return;
+    final goPrevious = _edgeSwipeDx > 0;
+    _edgeSwipeConsumed = true;
+    _edgeSwipeDx = 0;
+    _edgeSwipeDy = 0;
+    _go(goPrevious ? -1 : 1);
+  }
+
   void _zoom(double factor, Offset focalFromCenter) {
     final ctrl = _ctrl;
     if (ctrl == null) return;
@@ -968,7 +1007,9 @@ class _ImageViewerPageState extends State<ImageViewerPage>
                             ),
                             child: Text(
                               constraints.maxWidth < 720
-                                  ? '双指缩放 · 双击 适应/200% · 拖动平移 · 上方按钮旋转/编辑'
+                                  ? (widget.edgeSwipeNavigation
+                                        ? '双指缩放 · 双击适应/200% · 滑到边缘继续滑切图'
+                                        : '双指缩放 · 双击 适应/200% · 拖动平移 · 上方按钮旋转/编辑')
                                   : '滚轮缩放 · 双击 适应/200% · 拖拽平移 · 顶部按钮切换/旋转 · F5 幻灯片',
                               style: TextStyle(
                                 color: Colors.white.withValues(alpha: 0.6),
@@ -1175,11 +1216,16 @@ class _ImageViewerPageState extends State<ImageViewerPage>
         onScaleStart: (details) {
           _zoomAnim.stop();
           _gestureLastScale = 1.0;
+          _edgeSwipeDx = 0;
+          _edgeSwipeDy = 0;
+          _edgeSwipeConsumed = false;
         },
         onScaleUpdate: (details) {
           final ctrlNow = _ctrl;
           if (ctrlNow == null) return;
           if (details.pointerCount >= 2) {
+            _edgeSwipeDx = 0;
+            _edgeSwipeDy = 0;
             final factor = details.scale / _gestureLastScale;
             _gestureLastScale = details.scale;
             if (factor.isFinite && factor > 0 && (factor - 1).abs() > 0.001) {
@@ -1191,7 +1237,8 @@ class _ImageViewerPageState extends State<ImageViewerPage>
           } else {
             final delta = details.focalPointDelta;
             if (delta != Offset.zero) {
-              setState(() => ctrlNow.panBy(delta));
+              _panWithEdgeSwipe(ctrlNow, delta);
+              setState(() {});
             }
           }
         },

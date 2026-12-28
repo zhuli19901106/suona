@@ -51,9 +51,47 @@ void main() {
       },
     );
 
-    test(
-      'maps video and image rows, skips malformed entries, tolerates null',
-      () {
+      test(
+        'filters unsupported encrypted formats such as KGM/NCM from MediaStore rows',
+        () {
+          final raw = <Object?>[
+            <String, Object?>{
+              'uri': 'content://media/external/audio/media/40',
+              'name': 'secret.kgm',
+              'title': 'secret',
+              'mime': 'audio/kgm',
+              'durationMs': 180000,
+            },
+            <String, Object?>{
+              'uri': 'content://media/external/audio/media/41',
+              'name': 'cloud.ncm',
+              'title': 'cloud',
+              'mime': 'audio/ncm',
+            },
+            <String, Object?>{
+              'uri': 'content://media/external/audio/media/42',
+              'name': 'ok.mp3',
+              'title': 'ok',
+              'mime': 'audio/mpeg',
+            },
+          ];
+          final items = AndroidBridge.parseLibraryItems(raw, MediaType.audio);
+          expect(items.map((e) => e.fileName).toList(), ['ok.mp3']);
+
+          final videos = AndroidBridge.parseLibraryItems(<Object?>[
+            <String, Object?>{
+              'uri': 'content://media/external/video/media/43',
+              'name': 'clip.kgm',
+              'mime': 'video/mp4',
+            },
+          ], MediaType.video);
+          expect(videos, isEmpty);
+        },
+      );
+
+      test(
+        'maps video and image rows, skips malformed entries, tolerates null',
+        () {
         final raw = <Object?>[
           <String, Object?>{
             'uri': 'content://media/external/video/media/7',

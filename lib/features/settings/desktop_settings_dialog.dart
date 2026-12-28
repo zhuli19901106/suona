@@ -7,6 +7,7 @@ import '../../core/models/playback.dart';
 import '../../data/settings/settings_controller.dart';
 import '../../playback/playback_service.dart';
 import '../video_player/subtitle_style.dart';
+import 'audio_controls.dart';
 import 'hotkey_settings_dialog.dart';
 
 /// 设置弹窗的侧栏分类（打开时可直接定位到某一页，例如菜单里的“关于”）。
@@ -14,6 +15,7 @@ enum SettingsTab {
   appearance,
   hotkeys,
   playback,
+  audio,
   subtitles,
   images,
   video,
@@ -153,6 +155,7 @@ class _DesktopSettingsDialogState extends State<DesktopSettingsDialog> {
     SettingsTab.appearance => '外观',
     SettingsTab.hotkeys => '快捷键',
     SettingsTab.playback => '播放',
+    SettingsTab.audio => '声音',
     SettingsTab.subtitles => '字幕',
     SettingsTab.images => '图片',
     SettingsTab.video => '画面',
@@ -234,6 +237,7 @@ class _DesktopSettingsDialogState extends State<DesktopSettingsDialog> {
           item(SettingsTab.appearance, Icons.palette_rounded, '外观'),
           item(SettingsTab.hotkeys, Icons.keyboard_rounded, '快捷键'),
           item(SettingsTab.playback, Icons.play_circle_outline_rounded, '播放'),
+          item(SettingsTab.audio, Icons.graphic_eq_rounded, '声音'),
           item(SettingsTab.subtitles, Icons.subtitles_rounded, '字幕'),
           item(SettingsTab.images, Icons.image_outlined, '图片'),
           item(SettingsTab.video, Icons.movie_filter_rounded, '画面'),
@@ -255,6 +259,8 @@ class _DesktopSettingsDialogState extends State<DesktopSettingsDialog> {
         return const <Widget>[];
       case SettingsTab.playback:
         return _playbackTab(c, s);
+      case SettingsTab.audio:
+        return _audioTab(c, s);
       case SettingsTab.subtitles:
         return _subtitlesTab(c, s);
       case SettingsTab.images:
@@ -386,6 +392,45 @@ class _DesktopSettingsDialogState extends State<DesktopSettingsDialog> {
         g.startupAutoPlay,
         (v) => _settings.update(
           (s) => s.copyWith(general: s.general.copyWith(startupAutoPlay: v)),
+        ),
+      ),
+    ];
+  }
+
+  // ───────────────────────── 声音 ─────────────────────────
+
+  List<Widget> _audioTab(SuonaColors c, AppSettings s) {
+    final a = s.audio;
+    return [
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: GainControlPanel(playback: _pb, settings: _settings),
+      ),
+      const SizedBox(height: 8),
+      Divider(height: 1, color: c.border),
+      const SizedBox(height: 10),
+      AudioEffectsPanel(playback: _pb, settings: _settings),
+      const SizedBox(height: 10),
+      Divider(height: 1, color: c.border),
+      const SizedBox(height: 4),
+      _switch(
+        c,
+        '拔出耳机时暂停',
+        '有线耳机或蓝牙音频断开时自动暂停播放',
+        a.pauseOnHeadphoneUnplug,
+        (v) => _settings.update(
+          (s) => s.copyWith(
+            audio: s.audio.copyWith(pauseOnHeadphoneUnplug: v),
+          ),
+        ),
+      ),
+      _switch(
+        c,
+        '通话/会议结束后恢复播放',
+        '检测到电话、语音/视频通话或会议时自动暂停，结束后自动继续',
+        a.resumeOnInterruption,
+        (v) => _settings.update(
+          (s) => s.copyWith(audio: s.audio.copyWith(resumeOnInterruption: v)),
         ),
       ),
     ];
@@ -817,7 +862,7 @@ class _DesktopSettingsDialogState extends State<DesktopSettingsDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Suona 0.1.0',
+                  'Suona 0.1.1',
                   style: TextStyle(
                     color: c.textPrimary,
                     fontSize: 17,

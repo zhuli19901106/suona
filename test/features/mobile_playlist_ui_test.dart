@@ -6,8 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit_video/media_kit_video.dart' as mkv;
 import 'package:material_ui/material_ui.dart';
 import 'package:suona/app/theme/suona_theme.dart';
+import 'package:suona/core/media/media_classifier.dart';
 import 'package:suona/core/models/app_settings.dart';
 import 'package:suona/core/models/media_item.dart';
+import 'package:suona/data/db/playlist_repository.dart';
 import 'package:suona/data/db/suona_database.dart';
 import 'package:suona/data/settings/json_settings_store.dart';
 import 'package:suona/data/settings/settings_controller.dart';
@@ -141,7 +143,8 @@ void main() {
       await tester.tap(find.text('播放全部'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('暂无歌词'), findsOneWidget);
+      expect(find.text('播放列表'), findsOneWidget);
+      expect(find.text('音效'), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
 
@@ -159,6 +162,82 @@ void main() {
       await tester.pumpAndSettle();
       expect(settings.settings.playback.resumeEnabled, isFalse);
       expect(playback.resumeEnabled, isFalse);
+    },
+  );
+
+  testWidgets(
+    'mobile playlist detail supports multi-select and removes entries only',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('suona_mobile_plsel_');
+      final db = SuonaDatabase.openInMemory();
+      final repo = PlaylistRepository(db);
+      final plId = repo.create('Multi');
+      repo.addItems(plId, <PlaylistEntry>[
+        for (final name in <String>['x', 'y'])
+          repo.draftFromMediaItem(
+            MediaItem.fromSource(
+              'D:/media/$name.mp3',
+              type: MediaType.audio,
+              title: name,
+            ),
+          ),
+      ]);
+      final settings = SettingsController(
+        store: JsonSettingsStore(File('${dir.path}/settings.json')),
+        initial: AppSettings.defaults(isWindows: false),
+        isWindows: false,
+      );
+      final playback = PlaybackService(
+        backend: _StubBackend(),
+        progressStore: InMemoryPlaybackProgressStore(),
+      );
+      addTearDown(() async {
+        playback.dispose();
+        settings.dispose();
+        db.close();
+        try {
+          dir.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 2.625;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildSuonaTheme(Brightness.light),
+          home: MobileShell(
+            playback: playback,
+            settings: settings,
+            database: db,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('播放列表'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Multi'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('多选'));
+      await tester.pump();
+      expect(find.text('已选 0 项'), findsOneWidget);
+      await tester.tap(find.byTooltip('全选'));
+      await tester.pump();
+      expect(find.text('已选 2 项'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('从列表移除选中项'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('不会删除设备里的本地文件'), findsOneWidget);
+      await tester.tap(find.text('移除'));
+      await tester.pumpAndSettle();
+      expect(repo.items(plId), isEmpty);
+      expect(find.text('列表是空的'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 }

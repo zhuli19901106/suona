@@ -1,3 +1,4 @@
+import 'audio_effects.dart';
 import 'playback.dart';
 
 const int kSettingsSchemaVersion = 1;
@@ -687,47 +688,72 @@ class SubtitleSettings {
 class AudioSettings {
   const AudioSettings({
     this.volume = 80,
+    this.gainPercent = kDefaultGainPercent,
     this.muted = false,
     this.pauseOnHeadphoneUnplug = true,
-    this.resumeOnInterruption = false,
+    this.resumeOnInterruption = true,
     this.audioFocusDuck = true,
+    this.equalizerPreset = EqualizerPreset.off,
+    this.reverbPreset = ReverbPreset.off,
   });
 
   final double volume;
+
+  /// 全局增益百分比（10%–500%），默认 100%。
+  final int gainPercent;
   final bool muted;
   final bool pauseOnHeadphoneUnplug;
   final bool resumeOnInterruption;
   final bool audioFocusDuck;
+  final EqualizerPreset equalizerPreset;
+  final ReverbPreset reverbPreset;
 
   AudioSettings copyWith({
     double? volume,
+    int? gainPercent,
     bool? muted,
     bool? pauseOnHeadphoneUnplug,
     bool? resumeOnInterruption,
     bool? audioFocusDuck,
+    EqualizerPreset? equalizerPreset,
+    ReverbPreset? reverbPreset,
   }) {
     return AudioSettings(
       volume: (volume ?? this.volume).clamp(0.0, 100.0).toDouble(),
+      gainPercent: clampGainPercent(gainPercent ?? this.gainPercent),
       muted: muted ?? this.muted,
       pauseOnHeadphoneUnplug:
           pauseOnHeadphoneUnplug ?? this.pauseOnHeadphoneUnplug,
       resumeOnInterruption: resumeOnInterruption ?? this.resumeOnInterruption,
       audioFocusDuck: audioFocusDuck ?? this.audioFocusDuck,
+      equalizerPreset: equalizerPreset ?? this.equalizerPreset,
+      reverbPreset: reverbPreset ?? this.reverbPreset,
     );
   }
 
   Map<String, dynamic> toJson() => {
     'volume': volume,
+    'gainPercent': gainPercent,
     'muted': muted,
     'pauseOnHeadphoneUnplug': pauseOnHeadphoneUnplug,
     'resumeOnInterruption': resumeOnInterruption,
     'audioFocusDuck': audioFocusDuck,
+    'equalizerPreset': equalizerPreset.name,
+    'reverbPreset': reverbPreset.name,
   };
 
   factory AudioSettings.fromJson(Object? raw, AudioSettings defaults) {
     final j = _map(raw);
     return AudioSettings(
       volume: _double(j['volume'], defaults.volume, 0, 100),
+      gainPercent: clampGainPercent(
+        _int(
+          j['gainPercent'],
+          defaults.gainPercent,
+          kMinGainPercent,
+          kMaxGainPercent,
+        ),
+      ),
       muted: _bool(j['muted'], defaults.muted),
       pauseOnHeadphoneUnplug: _bool(
         j['pauseOnHeadphoneUnplug'],
@@ -738,6 +764,16 @@ class AudioSettings {
         defaults.resumeOnInterruption,
       ),
       audioFocusDuck: _bool(j['audioFocusDuck'], defaults.audioFocusDuck),
+      equalizerPreset: _enumValue(
+        EqualizerPreset.values,
+        j['equalizerPreset'],
+        defaults.equalizerPreset,
+      ),
+      reverbPreset: _enumValue(
+        ReverbPreset.values,
+        j['reverbPreset'],
+        defaults.reverbPreset,
+      ),
     );
   }
 }

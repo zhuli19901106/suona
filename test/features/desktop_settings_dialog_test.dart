@@ -117,6 +117,7 @@ void main() {
         '外观',
         '快捷键',
         '播放',
+        '声音',
         '字幕',
         '图片',
         '画面',
@@ -158,6 +159,9 @@ void main() {
       }
 
       await expectTab('播放', '默认播放模式');
+      await expectTab('声音', '全局增益');
+      expect(find.text('均衡器'), findsOneWidget);
+      expect(find.text('混响'), findsOneWidget);
       await expectTab('字幕', '字幕字号');
       await expectTab('图片', '幻灯片间隔');
       expect(find.text('切换效果'), findsOneWidget);
@@ -166,7 +170,7 @@ void main() {
       await expectTab('窗口', '总在最前');
       await expectTab('托盘', '显示系统托盘图标');
       await expectTab('数据', '清空全部播放记录');
-      await expectTab('关于', 'Suona 0.1.0');
+      await expectTab('关于', 'Suona 0.1.1');
       expect(find.text('轻量级本地多媒体播放器'), findsOneWidget);
       expect(find.textContaining('无遥测'), findsNothing);
       expect(find.textContaining('不联网'), findsNothing);

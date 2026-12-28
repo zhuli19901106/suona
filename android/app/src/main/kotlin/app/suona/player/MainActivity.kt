@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -117,6 +118,14 @@ class MainActivity : AudioServiceActivity() {
                             runOnUiThread { result.error("query_failed", e.message ?: "查询媒体目录失败", null) }
                         }
                     }
+                }
+                "getAudioMode" -> {
+                    val mode = try {
+                        (getSystemService(AudioManager::class.java))?.mode ?: AudioManager.MODE_NORMAL
+                    } catch (_: Exception) {
+                        AudioManager.MODE_NORMAL
+                    }
+                    result.success(mode)
                 }
                 "getThumbnail" -> {
                     val uriText = call.argument<String>("uri")
@@ -450,6 +459,33 @@ class MainActivity : AudioServiceActivity() {
             "${MediaStore.Audio.AudioColumns.IS_NOTIFICATION} = 0 AND " +
             "${MediaStore.Audio.AudioColumns.IS_ALARM} = 0"
 
+    private fun combineSelection(a: String?, b: String): String =
+        if (a.isNullOrEmpty()) b else "($a) AND $b"
+
+    // 与 Dart 侧 media_classifier.dart 的支持扩展名列表保持一致；
+    // 直接在 MediaStore 查询里过滤 KGM/NCM 等不支持或受加密保护的格式，
+    // 保证分页、目录计数和列表都不包含它们。
+    private fun supportedExtensions(kind: String): List<String> = when (kind) {
+        "video" -> listOf(
+            "mp4", "m4v", "mkv", "webm", "avi", "mov", "wmv", "flv", "f4v",
+            "ts", "m2ts", "mpg", "mpeg", "mpe", "3gp", "3g2", "ogv", "rmvb",
+            "rm", "vob", "asf"
+        )
+        "image" -> listOf(
+            "jpg", "jpeg", "jpe", "png", "webp", "gif", "bmp", "dib", "ico",
+            "tif", "tiff", "avif", "heic", "heif"
+        )
+        else -> listOf(
+            "mp3", "flac", "aac", "m4a", "m4b", "alac", "wav", "ogg", "oga",
+            "opus", "wma", "ape", "aiff", "aif", "aifc", "amr", "dsf", "dff"
+        )
+    }
+
+    private fun extensionSelection(kind: String): String {
+        val name = "LOWER(COALESCE(${MediaStore.MediaColumns.DISPLAY_NAME}, ''))"
+        return "(" + supportedExtensions(kind).joinToString(" OR ") { "($name LIKE '%.$it')" } + ")"
+    }
+
     private fun folderColumn(): String =
         if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.RELATIVE_PATH
         else MediaStore.MediaColumns.DATA
@@ -538,7 +574,10 @@ class MainActivity : AudioServiceActivity() {
             cols.add(MediaStore.MediaColumns.RELATIVE_PATH)
         }
         val projection = cols.toTypedArray()
-        var selection: String? = if (kind == "audio") audioExcludeSelection() else null
+        var selection: String? = combineSelection(
+            if (kind == "audio") audioExcludeSelection() else null,
+            extensionSelection(kind)
+        )
         val args = ArrayList<String>()
         if (folder != null) {
             if (hasBucket) {
@@ -623,7 +662,10 @@ class MainActivity : AudioServiceActivity() {
     private fun queryMediaFolders(kind: String): List<Map<String, Any?>> {
         val collection = mediaCollection(kind)
         val folderCol = folderColumn()
-        val selection = if (kind == "audio") audioExcludeSelection() else null
+        val selection = combineSelection(
+            if (kind == "audio") audioExcludeSelection() else null,
+            extensionSelection(kind)
+        )
         val counts = HashMap<String, Int>()
         contentResolver.query(collection, arrayOf(folderCol), selection, null, null)?.use { c ->
             while (c.moveToNext()) {

@@ -41,6 +41,13 @@ class ViewerTransformController {
   double get _minScale => math.min(_fitScale * 0.25, 1.0);
   double get _maxScale => math.max(_fitScale * 8.0, 1.0);
 
+  /// 当前缩放比例下，水平方向可平移的最大偏移（已居中为 0；无法放大超出视口时为 0）。
+  double get maxHorizontalOffset {
+    final scaledW = displaySize.width * _scale;
+    if (scaledW <= _viewport.width) return 0.0;
+    return (scaledW - _viewport.width) / 2.0;
+  }
+
   /// 旋转后用于布局的显示尺寸（未乘 scale）。
   Size get displaySize => _quarterTurns.isOdd
       ? Size(_imageSize.height, _imageSize.width)
