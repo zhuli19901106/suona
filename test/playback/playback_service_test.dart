@@ -205,6 +205,57 @@ void main() {
     });
 
     test(
+      'switching source stops previous playback even when new item fails or is unsupported',
+      () async {
+        final a = media('a.mp3');
+        final b = media('b.mp3');
+        final fail = media('fail.mp3');
+        backend.failingUris.add(fail.uri);
+
+        await service.playQueue(<MediaItem>[a]);
+        await settle();
+        expect(backend.playing, isTrue);
+        expect(service.state.current?.id, a.id);
+
+        // 切换队列：旧播放必须先停止，新条目再独占播放。
+        backend.stopCalled = false;
+        await service.playQueue(<MediaItem>[b]);
+        await settle();
+        expect(backend.stopCalled, isTrue);
+        expect(backend.opened.last, b.uri);
+        expect(backend.playing, isTrue);
+        expect(service.state.current?.id, b.id);
+
+        // 新条目打开失败：旧播放不能继续在后台响。
+        await service.playQueue(<MediaItem>[fail]);
+        await settle();
+        expect(service.state.status, PlaybackStatus.error);
+        expect(backend.playing, isFalse);
+
+        // 新队列是不支持格式：同样必须先停掉旧播放。
+        await service.playQueue(<MediaItem>[a]);
+        await settle();
+        expect(backend.playing, isTrue);
+        await service.playQueue(<MediaItem>[media('bad.kgm')]);
+        await settle();
+        expect(service.state.status, PlaybackStatus.error);
+        expect(backend.playing, isFalse);
+
+        // 切到纯图片队列时也停止旧音频。
+        await service.playQueue(<MediaItem>[a]);
+        await settle();
+        expect(backend.playing, isTrue);
+        final img = MediaItem.fromSource(
+          'D:/media/pic.png',
+          type: MediaType.image,
+        );
+        await service.playQueue(<MediaItem>[img]);
+        await settle();
+        expect(backend.playing, isFalse);
+      },
+    );
+
+    test(
       'resume seeks to saved position and exposes resumeAvailable',
       () async {
         final a = media('a.mp3');

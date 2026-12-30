@@ -101,6 +101,29 @@ void main() {
     },
   );
 
+  test('playableTypes reports audio/video kinds and ignores images', () {
+    final empty = repo.create('空列表');
+    expect(repo.playableTypes(empty), isEmpty);
+    final audioId = repo.create('音频');
+    repo.addItems(audioId, [
+      draft('a.mp3'),
+      draft('cover.jpg', type: MediaType.image),
+    ]);
+    expect(repo.playableTypes(audioId), <MediaType>{MediaType.audio});
+    final videoId = repo.create('视频');
+    repo.addItems(videoId, [draft('clip.mp4', type: MediaType.video)]);
+    expect(repo.playableTypes(videoId), <MediaType>{MediaType.video});
+    final mixed = repo.create('混合');
+    repo.addItems(mixed, [
+      draft('x.mp3'),
+      draft('y.mp4', type: MediaType.video),
+    ]);
+    expect(repo.playableTypes(mixed), <MediaType>{
+      MediaType.audio,
+      MediaType.video,
+    });
+  });
+
   test('removeIndices removes multiple entries in one rewrite', () {
     final id = repo.create('批量删除');
     repo.addItems(id, [

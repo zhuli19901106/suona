@@ -3743,6 +3743,157 @@ class _DesktopShellState extends State<DesktopShell>
     _showToast('已随机打乱列表顺序');
   }
 
+  /// 把一组媒体（单一类型：音频或视频）加入已有播放列表，或新建列表后添加。
+  Future<void> _addItemsToPlaylistDesktop(List<MediaItem> items) async {
+    final playable = <MediaItem>[];
+    final seen = <String>{};
+    for (final item in items) {
+      if (item.type != MediaType.audio && item.type != MediaType.video) continue;
+      if (seen.add(item.id)) playable.add(item);
+    }
+    if (playable.isEmpty) {
+      _showToast('只能把音频或视频添加到播放列表');
+      return;
+    }
+    final kinds = playable.map((e) => e.type).toSet();
+    if (kinds.length > 1) {
+      _showToast('音频和视频需要分开添加，请只选择同一种类型的条目');
+      return;
+    }
+    final kind = kinds.first;
+    final kindLabel = kind == MediaType.audio ? '音频' : '视频';
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        final c = SuonaColors.of(ctx);
+        final playlists = _playlistRepo.list();
+        return AlertDialog(
+          title: const Text('添加到播放列表'),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '$kindLabel · ${playable.length} 项',
+                  style: TextStyle(color: c.textTertiary, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.tonalIcon(
+                  onPressed: () => Navigator.of(ctx).pop('__new__'),
+                  icon: const Icon(Icons.playlist_add_rounded, size: 18),
+                  label: const Text('新建播放列表并添加'),
+                ),
+                const Divider(height: 16),
+                Flexible(
+                  child: playlists.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 18),
+                          child: Text(
+                            '还没有播放列表',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: c.textTertiary,
+                              fontSize: 13,
+                            ),
+                          ),
+                        )
+                      : ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: playlists.length,
+                          itemExtent: 44,
+                          itemBuilder: (_, i) {
+                            final pl = playlists[i];
+                            final types = _playlistRepo.playableTypes(pl.id);
+                            final compatible =
+                                types.isEmpty ||
+                                (types.length == 1 && types.first == kind);
+                            return ListTile(
+                              dense: true,
+                              enabled: compatible,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(
+                                Icons.playlist_play_rounded,
+                                size: 20,
+                                color: compatible
+                                    ? c.accent
+                                    : c.textTertiary,
+                              ),
+                              title: Text(
+                                pl.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 14),
+                              ),
+                              subtitle: Text(
+                                compatible
+                                    ? '${pl.itemCount} 项'
+                                    : '含其他类型媒体，不能混合',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: compatible
+                                      ? c.textTertiary
+                                      : c.warning,
+                                  fontSize: 11,
+                                ),
+                              ),
+                              onTap: compatible
+                                  ? () => Navigator.of(ctx).pop(pl.id)
+                                  : null,
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+          ],
+        );
+      },
+    );
+    if (picked == null || !mounted) return;
+    String? playlistId;
+    String? playlistName;
+    if (picked == '__new__') {
+      final name = await _promptPlaylistName(
+        title: '新建播放列表',
+        action: '创建并添加',
+      );
+      if (name == null || !mounted) return;
+      try {
+        playlistId = _playlistRepo.create(name);
+        playlistName = name;
+      } on PlaylistException catch (e) {
+        _showToast(e.message);
+        return;
+      }
+    } else {
+      playlistId = picked;
+      playlistName = _playlistRepo.find(picked)?.name;
+    }
+    final drafts = playable
+        .map(_playlistRepo.draftFromMediaItem)
+        .toList(growable: false);
+    final added = _playlistRepo.addItems(playlistId, drafts);
+    _playlistsChanged();
+    final skipped = playable.length - added;
+    final name = playlistName ?? '播放列表';
+    if (added == 0) {
+      _showToast('「$name」中已存在这些条目');
+    } else {
+      _showToast(
+        '已添加 $added 项到「$name」${skipped > 0 ? '（跳过 $skipped 项重复）' : ''}',
+      );
+    }
+  }
+
   Future<void> _addFolderToPlaylist(PlaylistSummary pl) async {
     try {
       final dir = await getDirectoryPath();
@@ -4344,6 +4495,12 @@ class _DesktopShellState extends State<DesktopShell>
         icon: Icons.settings_rounded,
         shortcut: hint(HotkeyAction.openSettings),
       ),
+      if (hasItem && current.type != MediaType.image)
+        _ctxItem(
+          '当前媒体添加到播放列表…',
+          'addPlaylist',
+          icon: Icons.playlist_add_rounded,
+        ),
       if (hasItem)
         _ctxItem('文件信息…', 'fileInfo', icon: Icons.info_outline_rounded),
     ]);
@@ -4393,6 +4550,9 @@ class _DesktopShellState extends State<DesktopShell>
         _setPanelVisible(!_panelVisible);
       case 'settings':
         await _showSettingsDialog();
+      case 'addPlaylist':
+        final cur = _pb.state.current;
+        if (cur != null) await _addItemsToPlaylistDesktop(<MediaItem>[cur]);
       case 'fileInfo':
         final cur = _pb.state.current;
         if (cur != null) await _showFileInfoDialog(cur);
@@ -4420,12 +4580,16 @@ class _DesktopShellState extends State<DesktopShell>
         icon: Icons.folder_open_rounded,
         enabled: canReveal,
       ),
+      if (item.type != MediaType.image)
+        _ctxItem('添加到播放列表…', 'addPlaylist', icon: Icons.playlist_add_rounded),
       _ctxItem('文件信息…', 'info', icon: Icons.info_outline_rounded),
     ]);
     if (value == null || !mounted) return;
     switch (value) {
       case 'play':
         await _pb.jumpTo(index);
+      case 'addPlaylist':
+        await _addItemsToPlaylistDesktop(<MediaItem>[item]);
       case 'remove':
         if (_queueSelectedIndices.contains(index) &&
             _queueSelectedIndices.length > 1) {
@@ -4656,12 +4820,20 @@ class _DesktopShellState extends State<DesktopShell>
         icon: Icons.folder_open_rounded,
         enabled: canReveal,
       ),
+      if (e.item.type != MediaType.image)
+        _ctxItem(
+          '添加到播放列表…',
+          'addPlaylist',
+          icon: Icons.playlist_add_rounded,
+        ),
       _ctxItem('文件信息…', 'info', icon: Icons.info_outline_rounded),
     ]);
     if (value == null || !mounted) return;
     switch (value) {
       case 'play':
         await _playHistoryEntry(e);
+      case 'addPlaylist':
+        await _addItemsToPlaylistDesktop(<MediaItem>[e.item]);
       case 'reveal':
         await _revealInExplorer(e.item);
       case 'info':
