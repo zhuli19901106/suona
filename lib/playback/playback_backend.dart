@@ -124,6 +124,7 @@ class MediaKitBackend implements PlaybackBackend {
   mk.Track? _selectedTrack;
   String? _lastError;
   int _errorSeq = 0;
+  int _openSeq = 0;
   bool _disposed = false;
 
   mk.Player get player => _ensurePlayer();
@@ -268,25 +269,34 @@ class MediaKitBackend implements PlaybackBackend {
   @override
   Future<void> open(String uri, {bool play = false}) async {
     final p = _ensurePlayer();
+    final seq = ++_openSeq;
     _lastError = null;
     final startErrorSeq = _errorSeq;
     // 清空上一次可能残留的轨道/错误状态。
     _tracks = null;
     _selectedTrack = null;
+    // 同一 Player 上先显式停掉旧播放，再加载新来源，避免旧音频继续出声。
+    try {
+      await p.stop();
+    } catch (_) {}
+    if (seq != _openSeq) return;
     // 允许 100% 音量叠加到 500% 全局增益。
     try {
       await setProperty('volume-max', '500');
     } catch (_) {}
+    if (seq != _openSeq) return;
     await p.open(mk.Media(uri), play: false);
+    if (seq != _openSeq) return;
 
     final sw = Stopwatch()..start();
-    while (sw.elapsed < const Duration(seconds: 10)) {
+    while (seq == _openSeq && sw.elapsed < const Duration(seconds: 10)) {
       if (_errorSeq != startErrorSeq) {
         throw BackendException(_lastError ?? '无法打开媒体');
       }
       if (p.state.duration > Duration.zero) break;
       await Future<void>.delayed(const Duration(milliseconds: 40));
     }
+    if (seq != _openSeq) return;
     if (_errorSeq != startErrorSeq) {
       throw BackendException(_lastError ?? '无法打开媒体');
     }
@@ -303,7 +313,15 @@ class MediaKitBackend implements PlaybackBackend {
   Future<void> pause() => player.pause();
 
   @override
-  Future<void> stop() => player.stop();
+  Future<void> stop() async {
+    // 让仍在等待时长/加载中的旧 open 立即失效。
+    _openSeq++;
+    try {
+      await player.stop();
+    } catch (_) {
+      // Player 已释放或初始化失败时忽略停止错误。
+    }
+  }
 
   @override
   Future<void> seek(Duration position) => player.seek(position);

@@ -298,6 +298,19 @@ GROUP BY p.id
     return toAdd.length;
   }
 
+  /// 播放列表中已包含的可播放媒体类型（音频 / 视频）；图片条目不计入。
+  /// 用于 UI 保证音频和视频不会混入同一个播放列表。
+  Set<MediaType> playableTypes(String playlistId) {
+    final rows = _db.raw.select(
+      "SELECT DISTINCT type FROM playlist_items WHERE playlist_id = ? AND type IN ('audio', 'video')",
+      <Object?>[playlistId],
+    );
+    return rows
+        .map((r) => MediaTypeX.fromStorageName(r['type']))
+        .whereType<MediaType>()
+        .toSet();
+  }
+
   PlaylistEntry draftFromMediaItem(MediaItem item) => PlaylistEntry(
     uri: item.uri,
     mediaKey: item.id,

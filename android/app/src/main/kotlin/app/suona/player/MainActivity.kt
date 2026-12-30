@@ -99,9 +99,11 @@ class MainActivity : AudioServiceActivity() {
                     val limit = (call.argument<Number>("limit")?.toInt() ?: 80).coerceIn(1, 1000)
                     val folder = call.argument<String>("folder")
                     val search = call.argument<String>("search")?.trim()?.takeIf { it.isNotEmpty() }
+                    val sortField = call.argument<String>("sortField")
+                    val sortAsc = call.argument<Boolean>("sortAsc") ?: true
                     io.execute {
                         try {
-                            val list = queryMedia(kind, offset, limit, folder, search)
+                            val list = queryMedia(kind, offset, limit, folder, search, sortField, sortAsc)
                             runOnUiThread { result.success(list) }
                         } catch (e: Exception) {
                             runOnUiThread { result.error("query_failed", e.message ?: "查询媒体库失败", null) }
@@ -534,12 +536,40 @@ class MainActivity : AudioServiceActivity() {
         return "%$escaped%"
     }
 
+    private fun querySortOrder(
+        kind: String,
+        sortField: String?,
+        sortAsc: Boolean
+    ): String {
+        val defaultOrder = if (kind == "audio") {
+            "${MediaStore.MediaColumns.TITLE} COLLATE NOCASE ASC, ${MediaStore.MediaColumns._ID} ASC"
+        } else {
+            "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC"
+        }
+        if (sortField == null) return defaultOrder
+        val dir = if (sortAsc) "ASC" else "DESC"
+        val tieBreak = if (kind == "audio") {
+            "${MediaStore.MediaColumns._ID} ASC"
+        } else {
+            "${MediaStore.MediaColumns._ID} DESC"
+        }
+        return when (sortField) {
+            "name" -> "${MediaStore.MediaColumns.TITLE} COLLATE NOCASE $dir, $tieBreak"
+            "addedAt" -> "${MediaStore.MediaColumns.DATE_ADDED} $dir, $tieBreak"
+            "duration" -> "${MediaStore.Audio.AudioColumns.DURATION} $dir, $tieBreak"
+            "size" -> "${MediaStore.MediaColumns.SIZE} $dir, $tieBreak"
+            else -> defaultOrder
+        }
+    }
+
     private fun queryMedia(
         kind: String,
         offset: Int,
         limit: Int,
         folder: String?,
-        search: String?
+        search: String?,
+        sortField: String? = null,
+        sortAsc: Boolean = true
     ): List<Map<String, Any?>> {
         val out = ArrayList<Map<String, Any?>>()
         val hasBucket = Build.VERSION.SDK_INT >= 29
@@ -614,10 +644,7 @@ class MainActivity : AudioServiceActivity() {
                 args.add(pattern)
             }
         }
-        val sortOrder = when (kind) {
-            "audio" -> "${MediaStore.MediaColumns.TITLE} COLLATE NOCASE ASC, ${MediaStore.MediaColumns._ID} ASC"
-            else -> "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC"
-        }
+        val sortOrder = querySortOrder(kind, sortField, sortAsc)
         val selectionArgs = if (args.isEmpty()) null else args.toTypedArray()
         queryCursor(collection, projection, selection, selectionArgs, sortOrder, limit, offset)?.use { c ->
             while (c.moveToNext()) {

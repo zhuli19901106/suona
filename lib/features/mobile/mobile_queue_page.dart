@@ -7,16 +7,27 @@ import '../../core/media/media_classifier.dart';
 import '../../core/models/media_item.dart';
 import '../../core/models/playback.dart';
 import '../../core/utils/formatters.dart';
+import '../../data/db/playlist_repository.dart';
 import '../../platform/android/android_bridge.dart';
 import '../../playback/playback_service.dart';
 import 'media_thumbnail.dart';
+import 'mobile_playlist_actions.dart';
 
 /// 移动端“当前播放队列”页面：查看队列、点条目切换播放、拖动排序、移除、
-/// 切换播放模式、继续从媒体库添加歌曲/视频、清空队列。
+/// 切换播放模式、继续从媒体库添加歌曲/视频、添加到播放列表、清空队列。
 class MobileQueuePage extends StatefulWidget {
-  const MobileQueuePage({super.key, required this.playback});
+  const MobileQueuePage({
+    super.key,
+    required this.playback,
+    this.playlistRepo,
+    this.onPlaylistsChanged,
+  });
 
   final PlaybackService playback;
+
+  /// 传入后可在队列条目/多选条目上“添加到播放列表”。
+  final PlaylistRepository? playlistRepo;
+  final VoidCallback? onPlaylistsChanged;
 
   @override
   State<MobileQueuePage> createState() => _MobileQueuePageState();
@@ -90,6 +101,28 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
           content: Text('已添加 $added 项到播放队列'),
           behavior: SnackBarBehavior.floating,
         ),
+      );
+  }
+
+  Future<void> _addItemsToPlaylist(List<MediaItem> items) async {
+    final repo = widget.playlistRepo;
+    if (repo == null || items.isEmpty) return;
+    final res = await showAddToPlaylistSheet(
+      context: context,
+      repo: repo,
+      items: items,
+    );
+    if (res == null || !mounted) return;
+    widget.onPlaylistsChanged?.call();
+    if (_selectionMode) _exitSelection();
+    final skipped = res.total - res.added;
+    final msg = res.added == 0
+        ? '「${res.playlist.name}」中已存在这些条目'
+        : '已添加 ${res.added} 项到「${res.playlist.name}」${skipped > 0 ? '（跳过 $skipped 项重复）' : ''}';
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
       );
   }
 
@@ -228,6 +261,25 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
                             ? Icons.deselect_rounded
                             : Icons.select_all_rounded,
                         color: c.textSecondary,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '添加选中到播放列表',
+                      onPressed: selectedCount == 0 || widget.playlistRepo == null
+                          ? null
+                          : () => unawaited(
+                                _addItemsToPlaylist(<MediaItem>[
+                                  for (final i in _selectedIndices.toList()
+                                    ..sort())
+                                    if (i >= 0 && i < entries.length)
+                                      entries[i].item,
+                                ]),
+                              ),
+                      icon: Icon(
+                        Icons.playlist_add_rounded,
+                        color: selectedCount == 0 || widget.playlistRepo == null
+                            ? c.textTertiary
+                            : c.textSecondary,
                       ),
                     ),
                     IconButton(
@@ -516,16 +568,35 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
                                       ),
                                     ),
                                     if (!selecting)
-                                      IconButton(
-                                        tooltip: '从队列移除',
-                                        onPressed: () => unawaited(
-                                          playback.removeQueueItem(index),
-                                        ),
-                                        icon: Icon(
-                                          Icons.close_rounded,
-                                          size: 20,
-                                          color: c.textTertiary,
-                                        ),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (widget.playlistRepo != null)
+                                            IconButton(
+                                              tooltip: '添加到播放列表',
+                                              onPressed: () => unawaited(
+                                                _addItemsToPlaylist(
+                                                  <MediaItem>[item],
+                                                ),
+                                              ),
+                                              icon: Icon(
+                                                Icons.playlist_add_rounded,
+                                                size: 20,
+                                                color: c.textTertiary,
+                                              ),
+                                            ),
+                                          IconButton(
+                                            tooltip: '从队列移除',
+                                            onPressed: () => unawaited(
+                                              playback.removeQueueItem(index),
+                                            ),
+                                            icon: Icon(
+                                              Icons.close_rounded,
+                                              size: 20,
+                                              color: c.textTertiary,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                   ],
                                 ),
@@ -593,11 +664,32 @@ class _MobileQueuePageState extends State<MobileQueuePage> {
   };
 }
 
-/// 从媒体库（MediaStore）分页搜索并多选，确认后追加到当前播放队列。
+/// 从媒体库（MediaStore）分页搜索并多选；确认后追加到当前播放队列或播放列表。
 class AddSongsToQueuePage extends StatefulWidget {
-  const AddSongsToQueuePage({super.key, required this.playback});
+  const AddSongsToQueuePage({
+    super.key,
+    this.playback,
+    this.onConfirm,
+    this.confirmLabel = '添加到队列',
+    this.initialType = MediaType.audio,
+    this.lockType = false,
+    this.clearSelectionOnTypeChange = false,
+    this.description = '从媒体库选择音频 / 视频加入当前播放队列',
+  }) : assert(playback != null || onConfirm != null);
 
-  final PlaybackService playback;
+  final PlaybackService? playback;
+
+  /// 自定义确认逻辑；返回实际添加数量（用于播放列表）。未提供时追加到 [playback] 队列。
+  final Future<int> Function(List<MediaItem> items)? onConfirm;
+  final String confirmLabel;
+  final MediaType initialType;
+
+  /// 为 true 时固定 [initialType]（例如播放列表已有音频时只能继续加音频）。
+  final bool lockType;
+
+  /// 切换音频/视频页签时清空已选项，避免混合选择。
+  final bool clearSelectionOnTypeChange;
+  final String description;
 
   @override
   State<AddSongsToQueuePage> createState() => _AddSongsToQueuePageState();
@@ -605,7 +697,7 @@ class AddSongsToQueuePage extends StatefulWidget {
 
 class _AddSongsToQueuePageState extends State<AddSongsToQueuePage> {
   static const int _pageSize = 80;
-  MediaType _type = MediaType.audio;
+  late MediaType _type;
   final List<MediaItem> _items = <MediaItem>[];
   final Map<String, MediaItem> _selected = <String, MediaItem>{};
   final ScrollController _scroll = ScrollController();
@@ -623,6 +715,7 @@ class _AddSongsToQueuePageState extends State<AddSongsToQueuePage> {
   @override
   void initState() {
     super.initState();
+    _type = widget.initialType;
     _scroll.addListener(() {
       if (_scroll.position.extentAfter < 600) unawaited(_loadMore());
     });
@@ -728,8 +821,14 @@ class _AddSongsToQueuePageState extends State<AddSongsToQueuePage> {
   Future<void> _confirmAdd() async {
     final picked = _selected.values.toList(growable: false);
     if (picked.isEmpty) return;
-    await widget.playback.appendToQueue(picked);
-    if (mounted) Navigator.of(context).pop(picked.length);
+    int added;
+    if (widget.onConfirm != null) {
+      added = await widget.onConfirm!(picked);
+    } else {
+      await widget.playback!.appendToQueue(picked);
+      added = picked.length;
+    }
+    if (mounted) Navigator.of(context).pop(added);
   }
 
   void _toast(String message) {
@@ -772,39 +871,73 @@ class _AddSongsToQueuePageState extends State<AddSongsToQueuePage> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: Row(
               children: [
-                SegmentedButton<MediaType>(
-                  showSelectedIcon: false,
-                  style: ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: WidgetStateProperty.all(
-                      const TextStyle(fontSize: 12),
+                if (widget.lockType)
+                  Container(
+                    height: 32,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: c.border),
                     ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _type == MediaType.audio
+                              ? Icons.music_note_rounded
+                              : Icons.movie_rounded,
+                          size: 15,
+                          color: c.accent,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _type == MediaType.audio ? '音频' : '视频',
+                          style: TextStyle(color: c.textPrimary, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  SegmentedButton<MediaType>(
+                    showSelectedIcon: false,
+                    style: ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: WidgetStateProperty.all(
+                        const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    segments: const <ButtonSegment<MediaType>>[
+                      ButtonSegment<MediaType>(
+                        value: MediaType.audio,
+                        icon: Icon(Icons.music_note_rounded, size: 15),
+                        label: Text('音频'),
+                      ),
+                      ButtonSegment<MediaType>(
+                        value: MediaType.video,
+                        icon: Icon(Icons.movie_rounded, size: 15),
+                        label: Text('视频'),
+                      ),
+                    ],
+                    selected: <MediaType>{_type},
+                    onSelectionChanged: (v) {
+                      final next = v.first;
+                      if (next == _type) return;
+                      setState(() {
+                        _type = next;
+                        if (widget.clearSelectionOnTypeChange) {
+                          _selected.clear();
+                        }
+                      });
+                      unawaited(_reload());
+                    },
                   ),
-                  segments: const <ButtonSegment<MediaType>>[
-                    ButtonSegment<MediaType>(
-                      value: MediaType.audio,
-                      icon: Icon(Icons.music_note_rounded, size: 15),
-                      label: Text('音频'),
-                    ),
-                    ButtonSegment<MediaType>(
-                      value: MediaType.video,
-                      icon: Icon(Icons.movie_rounded, size: 15),
-                      label: Text('视频'),
-                    ),
-                  ],
-                  selected: <MediaType>{_type},
-                  onSelectionChanged: (v) {
-                    final next = v.first;
-                    if (next == _type) return;
-                    setState(() => _type = next);
-                    unawaited(_reload());
-                  },
-                ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    selected == 0 ? '点击选择要加入队列的文件' : '已选 $selected 项',
+                    selected == 0
+                        ? '点击选择要${widget.onConfirm != null ? '加入播放列表' : '加入队列'}的文件'
+                        : '已选 $selected 项',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: c.textTertiary, fontSize: 12),
@@ -824,7 +957,11 @@ class _AddSongsToQueuePageState extends State<AddSongsToQueuePage> {
             child: FilledButton.icon(
               onPressed: selected == 0 ? null : _confirmAdd,
               icon: const Icon(Icons.playlist_add_rounded, size: 19),
-              label: Text(selected == 0 ? '添加到队列' : '添加到队列（$selected）'),
+              label: Text(
+                selected == 0
+                    ? widget.confirmLabel
+                    : '${widget.confirmLabel}（$selected）',
+              ),
             ),
           ),
         ),
@@ -855,7 +992,7 @@ class _AddSongsToQueuePageState extends State<AddSongsToQueuePage> {
               ),
               const SizedBox(height: 6),
               Text(
-                '从媒体库选择音频 / 视频加入当前播放队列',
+                widget.description,
                 textAlign: TextAlign.center,
                 style: TextStyle(color: c.textTertiary, fontSize: 12),
               ),

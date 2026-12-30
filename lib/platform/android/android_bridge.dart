@@ -125,6 +125,8 @@ class AndroidBridge {
     int limit = 80,
     String? folder,
     String? search,
+    String? sortField,
+    bool? sortAsc,
   }) async {
     if (!isSupported) {
       return (items: const <MediaItem>[], hasMore: false);
@@ -143,6 +145,8 @@ class AndroidBridge {
         'limit': limit + 1,
         if (folder != null) 'folder': folder,
         if (keyword != null && keyword.isNotEmpty) 'search': keyword,
+        if (sortField != null) 'sortField': sortField,
+        if (sortAsc != null) 'sortAsc': sortAsc,
       },
     );
     final parsed = parseLibraryItems(raw, type);

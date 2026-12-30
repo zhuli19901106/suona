@@ -311,6 +311,19 @@ class SqlitePlaybackProgressStore implements PlaybackProgressStore {
   }
 
   @override
+  Future<void> removeHistoryEntries(Iterable<String> mediaKeys) async {
+    final keys = mediaKeys.toSet();
+    if (keys.isEmpty) return;
+    for (final key in keys) {
+      _db.raw.execute(
+        'DELETE FROM playback_progress WHERE media_key = ?',
+        <Object?>[key],
+      );
+    }
+    _emit();
+  }
+
+  @override
   Future<void> clearAll() async {
     _db.raw.execute('DELETE FROM playback_progress');
     _emit();

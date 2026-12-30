@@ -55,6 +55,8 @@ abstract interface class PlaybackProgressStore {
     bool completed = false,
   });
   Future<void> clearResumePoint(MediaItem item);
+  /// 仅从播放历史中移除给定媒体键，不触碰本地文件。
+  Future<void> removeHistoryEntries(Iterable<String> mediaKeys);
   Future<void> clearAll();
   Stream<List<HistoryEntry>> watchHistory();
   Future<void> dispose();
@@ -138,6 +140,15 @@ class InMemoryPlaybackProgressStore implements PlaybackProgressStore {
       completed: false,
     );
     _emit();
+  }
+
+  @override
+  Future<void> removeHistoryEntries(Iterable<String> mediaKeys) async {
+    var changed = false;
+    for (final key in mediaKeys) {
+      if (_entries.remove(key) != null) changed = true;
+    }
+    if (changed) _emit();
   }
 
   @override
@@ -436,6 +447,13 @@ class PlaybackService extends ChangeNotifier {
     final gen = ++_generation;
     final item = _queue.state.current;
     _stopProgressTimer();
+    // 全局单例独占：无论接下来是切歌、切队列还是打开失败，都先立即停掉旧后端，
+    // 避免界面已切到新条目时旧音频仍在播放（甚至并发打开留下残余声音）。
+    _backendHasItem = false;
+    try {
+      await _backend.stop();
+    } catch (_) {}
+    if (gen != _generation) return;
     if (item == null) {
       _setState(
         _state.copyWith(queue: _queue.state, status: PlaybackStatus.idle),
@@ -617,6 +635,9 @@ class PlaybackService extends ChangeNotifier {
     } catch (e) {
       if (gen != _generation) return;
       _backendHasItem = false;
+      try {
+        await _backend.stop();
+      } catch (_) {}
       final message = _humanizeOpenError(item, e);
       _setState(
         _state.copyWith(
@@ -837,6 +858,10 @@ class PlaybackService extends ChangeNotifier {
   }
 
   Future<void> seekBy(Duration delta) => seek(_state.position + delta);
+
+  /// 仅从播放历史中移除指定条目（不会删除本地文件）。
+  Future<void> removeHistoryItems(Iterable<String> mediaKeys) =>
+      progress.removeHistoryEntries(mediaKeys);
 
   Future<void> next() async {
     if (_queue.state.isEmpty) return;
